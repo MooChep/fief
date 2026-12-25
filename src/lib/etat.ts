@@ -1,0 +1,136 @@
+import 'server-only'
+import { redirect } from 'next/navigation'
+import { exiger } from './auth'
+import { calculer, projeter, tourActuel, type Resultat } from './calcul'
+import { lire, lireUn, reglage } from './bd'
+import { plusMois } from './outils'
+
+export type Compte = { id: number; nom: string; type: 'courant' | 'livret' | 'saisi'; solde: number }
+export type Coffre = { id: number; nom: string; objectif: number; pourcentage: number; solde: number }
+export type Categorie = { id: number; nom: string; description: string; sens: 'depense' | 'revenu'; role: 'serments' | 'bourses' | 'recolte' | null }
+export type Operation = {
+  id: number; compteId: number; date: string; montant: number; libelle: string
+  categorieId: number | null; coffreId: number | null; versCompteId: number | null; verifiee: number
+}
+export type Releve = { compteId: number; lues: number; connues: number; reportees: number; soldeBanque: number | null }
+export type Bilan = { id: number; debut: string; fin: string; etape: number; scelleLe: string | null }
+
+export const installe = () => reglage('depart') !== undefined
+
+/** En tête de chaque page du Fief : il faut être connecté et avoir rempli le point de départ. */
+export async function entrer() {
+  const u = await exiger()
+  if (!installe()) redirect('/depart')
+  return u
+}
+
+export const categories = () => lire<Categorie>('SELECT id, nom, description, sens, role FROM categorie WHERE archive = 0 ORDER BY sens, role IS NOT NULL, id')
+const role = (r: string) => lireUn<{ id: number }>('SELECT id FROM categorie WHERE role = ?', r)!.id
+
+export const dernierScelle = () => lireUn<Bilan>('SELECT id, debut, fin, etape, scelle_le scelleLe FROM bilan WHERE scelle_le IS NOT NULL ORDER BY id DESC LIMIT 1')
+export const bilanOuvert = () => lireUn<Bilan>('SELECT id, debut, fin, etape, scelle_le scelleLe FROM bilan WHERE scelle_le IS NULL')
+export const dernierJour = () => dernierScelle()?.fin ?? reglage('depart')!
+
+/** Soldes des comptes au dernier bilan scellé. Les comptes archivés à zéro sont masqués. */
+export function comptes(): Compte[] {
+  const b = dernierScelle()
+  return lire<Compte & { archive: number }>(
+    'SELECT c.id, c.nom, c.type, c.archive, COALESCE(s.final, c.solde_initial) solde FROM compte c LEFT JOIN solde s ON s.compte_id = c.id AND s.bilan_id = ? ORDER BY c.id', b?.id ?? 0,
+  ).filter((c) => !c.archive || c.solde !== 0).map(({ archive: _, ...c }) => c)
+}
+
+export function coffres(): Coffre[] {
+  return lire<Coffre & { archive: number }>(`
+    SELECT c.id, c.nom, c.objectif, c.pourcentage, c.archive, c.solde_initial
+      + COALESCE((SELECT sum(p.montant) FROM part p JOIN bilan b ON b.id = p.bilan_id WHERE p.coffre_id = c.id AND b.scelle_le IS NOT NULL), 0)
+      + COALESCE((SELECT sum(o.montant) FROM operation o JOIN bilan b ON b.id = o.bilan_id WHERE o.coffre_id = c.id AND b.scelle_le IS NOT NULL), 0) solde
+    FROM coffre c ORDER BY c.id`).filter((c) => !c.archive || c.solde !== 0).map(({ archive: _, ...c }) => c)
+}
+
+const enChemin = () => lireUn<{ m: number }>(`
+  SELECT COALESCE(-sum(o.montant), 0) m FROM operation o JOIN bilan b ON b.id = o.bilan_id JOIN compte v ON v.id = o.vers_compte_id
+  WHERE b.scelle_le IS NOT NULL AND v.type = 'courant'`)!.m
+
+export type Conseil = {
+  bilan: Bilan; comptes: (Compte & { saisi: number | null })[]; coffres: Coffre[]; categories: Categorie[]
+  operations: Operation[]; releves: Releve[]; calcul: Resultat
+}
+
+/** Tout ce qu'il faut pour dérouler le bilan en cours. */
+export function conseil(): Conseil | null {
+  const bilan = bilanOuvert()
+  if (!bilan) return null
+  const saisis = new Map(lire<{ id: number; saisi: number | null }>('SELECT compte_id id, saisi FROM solde WHERE bilan_id = ?', bilan.id).map((s) => [s.id, s.saisi]))
+  const parts = new Map(lire<{ id: number; p: number }>('SELECT coffre_id id, pourcentage p FROM part WHERE bilan_id = ?', bilan.id).map((p) => [p.id, p.p]))
+  const lesComptes = comptes().map((c) => ({ ...c, saisi: saisis.get(c.id) ?? null }))
+  const lesCoffres = coffres().map((c) => ({ ...c, pourcentage: parts.get(c.id) ?? 0 }))
+  const cats = categories()
+  const operations = lire<Operation>('SELECT id, compte_id compteId, date, montant, libelle, categorie_id categorieId, coffre_id coffreId, vers_compte_id versCompteId, verifiee FROM operation WHERE bilan_id = ? ORDER BY date, id', bilan.id)
+  return {
+    bilan, comptes: lesComptes, coffres: lesCoffres, categories: cats, operations,
+    releves: lire<Releve>('SELECT compte_id compteId, lues, connues, reportees, solde_banque soldeBanque FROM releve WHERE bilan_id = ?', bilan.id),
+    calcul: calculer({
+      comptes: lesComptes.map((c) => ({ id: c.id, type: c.type, avant: c.solde, saisi: c.saisi })), operations,
+      coffres: lesCoffres.map((c) => ({ id: c.id, avant: c.solde, pourcentage: c.pourcentage })),
+      revenus: lire<{ id: number }>("SELECT id FROM categorie WHERE sens = 'revenu'").map((c) => c.id),
+      bourses: role('bourses'), recolte: role('recolte'), enCheminAvant: enChemin(),
+    }),
+  }
+}
+
+export type Preteur = { id: number; nom: string; montant: number; rang: number; du: number; actuel: boolean; debut: string | null; fin: string | null }
+export type Serments = { mensualite: number; total: number; du: number; fin: string | null; preteurs: Preteur[]; versements: { id: number; preteurId: number; date: string; montant: number; reste: number }[] }
+
+export function serments(): Serments {
+  const mensualite = Number(reglage('mensualite') ?? 0)
+  const bruts = lire<{ id: number; nom: string; montant: number; rang: number; du: number }>('SELECT p.id, p.nom, p.montant, p.rang, p.montant - COALESCE((SELECT sum(v.montant) FROM versement v WHERE v.preteur_id = p.id), 0) du FROM preteur p ORDER BY p.rang, p.id')
+  const calendrier = projeter(bruts, mensualite)
+  const tour = new Set(tourActuel(bruts).map((p) => p.id))
+  const dernier = lireUn<{ d: string | null }>('SELECT max(date) d FROM versement')!.d
+  // Le premier versement à venir : un mois après le dernier, sinon la date de début du prêt.
+  const prochain = dernier ? plusMois(dernier.slice(0, 7) + '-01', 1) : (reglage('pret_debut') ?? '2027-01') + '-01'
+  const mois = (n: number | undefined) => (n ? plusMois(prochain, n - 1) : null)
+  const total = bruts.reduce((s, p) => s + p.montant, 0), du = bruts.reduce((s, p) => s + p.du, 0)
+  let reste = total
+  const versements = lire<{ id: number; preteurId: number; date: string; montant: number }>('SELECT id, preteur_id preteurId, date, montant FROM versement ORDER BY date, id').map((v) => ({ ...v, reste: (reste -= v.montant) }))
+  const fins = Object.values(calendrier).map((c) => c.fin)
+  return {
+    mensualite, total, du, fin: du > 0 && fins.length === bruts.filter((p) => p.du > 0).length ? mois(Math.max(...fins)) : null, versements: versements.reverse(),
+    preteurs: bruts.map((p) => ({ ...p, actuel: tour.has(p.id), debut: mois(calendrier[p.id]?.debut), fin: mois(calendrier[p.id]?.fin) })),
+  }
+}
+
+export type Historique = { id: number; debut: string; fin: string; recettes: number; depenses: number; fortune: number; categories: Record<number, number> }
+
+export function historique(): Historique[] {
+  const totaux = lire<{ b: number; c: number; m: number }>('SELECT bilan_id b, categorie_id c, montant m FROM total_categorie')
+  return lire<Omit<Historique, 'categories'>>('SELECT id, debut, fin, recettes, depenses, fortune FROM bilan WHERE scelle_le IS NOT NULL ORDER BY id').map((b) => ({
+    ...b, categories: Object.fromEntries(totaux.filter((t) => t.b === b.id).map((t) => [t.c, t.m])),
+  }))
+}
+
+export type Budget = { numero: number; debut: string; fin: string; prevu: Record<number, number>; reel: Record<number, number> | null }
+
+/** Budgets du dernier bilan scellé, de la période en cours et de la suivante. Sans saisie, un budget reprend le précédent. */
+export function budgets(): { dernier: Budget | null; actuel: Budget; suivant: Budget; moyennes: Record<number, number> } {
+  const passe = historique()
+  const lignes = lire<{ n: number; c: number; m: number }>('SELECT numero n, categorie_id c, montant m FROM budget ORDER BY numero')
+  const mensualite = Number(reglage('mensualite') ?? 0), sermentsId = role('serments')
+  const prevu = (n: number) => {
+    const r: Record<number, number> = { [sermentsId]: mensualite }
+    for (const l of lignes) if (l.n <= n) r[l.c] = l.m
+    return r
+  }
+  const n = passe.length + 1, jour = dernierJour(), ouvert = conseil()
+  const fin = ouvert?.bilan.fin ?? plusMois(jour, 1), d = passe.at(-1)
+  const moyennes: Record<number, number> = {}
+  const recents = passe.slice(-3)
+  for (const b of recents) for (const [c, m] of Object.entries(b.categories)) moyennes[Number(c)] = (moyennes[Number(c)] ?? 0) + m
+  for (const c in moyennes) moyennes[c] = Math.round(moyennes[c] / recents.length)
+  return {
+    dernier: d ? { numero: n - 1, debut: d.debut, fin: d.fin, prevu: prevu(n - 1), reel: d.categories } : null,
+    actuel: { numero: n, debut: jour, fin, prevu: prevu(n), reel: ouvert?.calcul.parCategorie ?? null },
+    suivant: { numero: n + 1, debut: fin, fin: plusMois(fin, 1), prevu: prevu(n + 1), reel: null },
+    moyennes,
+  }
+}

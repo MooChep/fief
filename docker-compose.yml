@@ -1,0 +1,11 @@
+services:
+  fief:
+    build: .
+    restart: unless-stopped
+    # Accessible seulement depuis la machine : placez devant un serveur web avec HTTPS.
+    ports: ["127.0.0.1:3200:3000"]
+    environment:
+      CODE_INVITATION: ${CODE_INVITATION:?Choisissez un code dans le fichier .env}
+    volumes: ["fief-donnees:/donnees"]
+volumes:
+  fief-donnees:
