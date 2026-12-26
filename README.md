@@ -14,6 +14,14 @@ Fermez la fenêtre noire pour arrêter.
 
 Tout est dans le dossier `donnees` : la base `fief.sqlite` et les sauvegardes. Copiez ce dossier pour tout sauvegarder, application arrêtée. Il n'est jamais envoyé avec le code.
 
+Dans l'application, **La Forge > Exporter toutes les données** télécharge un fichier .zip avec des tableaux CSV et une copie complète de la base, sans les mots de passe. Le fichier LISEZ-MOI.txt qu'il contient explique comment tout remettre en place.
+
+Avant chaque mise à jour qui transforme la base, une copie est gardée dans `donnees/sauvegardes`.
+
+## Rattraper des mois passés
+
+Au point de départ, indiquez les soldes d'une date passée, par exemple le 9 août 2026 au soir. Les périodes vont ensuite du 10 au 9. Le Conseil propose alors d'importer tous les mois déjà terminés en une seule fois.
+
 ## Installer sur un serveur
 
 Le serveur doit avoir Git et Docker.

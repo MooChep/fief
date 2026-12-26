@@ -6,7 +6,7 @@ import path from 'node:path'
 export const DOSSIER = path.resolve(/* turbopackIgnore: true */ process.env.FIEF_DONNEES || 'donnees')
 
 // Chaque entrée fait passer la base à la version suivante. Ne jamais modifier une entrée déjà livrée.
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `
   CREATE TABLE utilisateur (id INTEGER PRIMARY KEY, nom TEXT NOT NULL, email TEXT NOT NULL UNIQUE, mot_de_passe TEXT NOT NULL);
   CREATE TABLE session (jeton TEXT PRIMARY KEY, utilisateur_id INTEGER NOT NULL REFERENCES utilisateur(id) ON DELETE CASCADE, expire INTEGER NOT NULL);
@@ -49,13 +49,36 @@ const MIGRATIONS = [
   CREATE TABLE regle (motif TEXT PRIMARY KEY, categorie_id INTEGER REFERENCES categorie(id), coffre_id INTEGER REFERENCES coffre(id), vers_compte_id INTEGER REFERENCES compte(id));
   CREATE TABLE budget (numero INTEGER NOT NULL, categorie_id INTEGER NOT NULL REFERENCES categorie(id), montant INTEGER NOT NULL, PRIMARY KEY (numero, categorie_id));
   `,
+  // Rattrapage de plusieurs périodes, saisie à la main, virements entre coffres.
+  `
+  ALTER TABLE coffre ADD COLUMN cree_le TEXT;
+  ALTER TABLE coffre ADD COLUMN ferme_le TEXT;
+  UPDATE coffre SET cree_le = (SELECT valeur FROM reglage WHERE cle = 'depart');
+  UPDATE coffre SET ferme_le = COALESCE((SELECT max(fin) FROM bilan WHERE scelle_le IS NOT NULL), cree_le) WHERE archive = 1;
+  ALTER TABLE operation ADD COLUMN retenue INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE releve ADD COLUMN du TEXT;
+  ALTER TABLE releve ADD COLUMN au TEXT;
+  CREATE TABLE mouvement (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, de_id INTEGER NOT NULL REFERENCES coffre(id), vers_id INTEGER NOT NULL REFERENCES coffre(id),
+    montant INTEGER NOT NULL CHECK (montant > 0));
+  UPDATE categorie SET role = 'divers', archive = 0 WHERE id = (SELECT id FROM categorie WHERE nom = 'Divers' AND role IS NULL AND sens = 'depense' LIMIT 1);
+  INSERT INTO categorie (nom, description, sens, role) SELECT 'Divers', 'le reste', 'depense', 'divers'
+    WHERE EXISTS (SELECT 1 FROM categorie) AND NOT EXISTS (SELECT 1 FROM categorie WHERE role = 'divers');
+  `,
 ]
 
 export function ouvrir(fichier: string): Database.Database {
   const bd = new Database(fichier)
   bd.pragma('journal_mode = WAL')
   bd.pragma('foreign_keys = ON')
-  for (let v = bd.pragma('user_version', { simple: true }) as number; v < MIGRATIONS.length; v++) {
+  const version = bd.pragma('user_version', { simple: true }) as number
+  if (version > 0 && version < MIGRATIONS.length) {
+    // Avant toute transformation, une copie de la base telle qu'elle était.
+    const dossier = path.join(path.dirname(fichier), 'sauvegardes'), copie = path.join(dossier, `fief-avant-version-${MIGRATIONS.length}.sqlite`)
+    fs.mkdirSync(dossier, { recursive: true })
+    if (!fs.existsSync(copie)) bd.prepare('VACUUM INTO ?').run(copie)
+  }
+  for (let v = version; v < MIGRATIONS.length; v++) {
     bd.transaction(() => {
       bd.exec(MIGRATIONS[v])
       bd.pragma(`user_version = ${v + 1}`)
@@ -90,6 +113,6 @@ export function sauvegarder(suffixe = '') {
   if (suffixe) fs.rmSync(cible, { force: true })
   else if (fs.existsSync(cible)) return
   bd().prepare('VACUUM INTO ?').run(cible)
-  const copies = fs.readdirSync(dossier).filter((f) => f.endsWith('.sqlite')).sort()
+  const copies = fs.readdirSync(dossier).filter((f) => /^fief-\d.*\.sqlite$/.test(f)).sort()
   for (const f of copies.slice(0, -30)) fs.rmSync(path.join(dossier, f), { force: true })
 }

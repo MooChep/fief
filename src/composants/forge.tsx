@@ -1,36 +1,36 @@
 'use client'
 
 import { useState } from 'react'
-import { archiverCategorie, deconnecter, enregistrerCategorie, enregistrerCoffre, enregistrerCompte, enregistrerPreteur, fermerCoffre, reglerPret, retirerPreteur } from '@/lib/actions'
-import type { Categorie, Coffre, Compte, Serments } from '@/lib/etat'
+import { archiverCategorie, deconnecter, reglerAdaptation, recommencer, supprimerCoffre, supprimerCompte, enregistrerCategorie, enregistrerCoffre, enregistrerCompte, enregistrerPreteur, reglerPret, retirerPreteur } from '@/lib/actions'
+import type { Categorie, Coffre, Compte, Mouvement, Serments } from '@/lib/etat'
 import { euros } from '@/lib/outils'
 import { Titre } from './dessins'
 import { Message, Montant, Texte, useAction } from './base'
 import { DemanderNom } from './nom'
+import { VirementCoffres } from './virement'
 
-export function Forge(p: { coffres: Coffre[]; pret: Serments; comptes: Compte[]; categories: Categorie[]; nom: string }) {
+export function Forge(p: { coffres: Coffre[]; pret: Serments; comptes: Compte[]; categories: Categorie[]; mouvements: Mouvement[]; adaptation: boolean; ouvert: boolean; nom: string }) {
   return (
     <div className="wrap">
-      <Coffres coffres={p.coffres} /><Pret pret={p.pret} />
-      <div className="two"><Comptes comptes={p.comptes} /><LesCategories categories={p.categories} /></div>
+      <Coffres coffres={p.coffres} mouvements={p.mouvements} ouvert={p.ouvert} /><Pret pret={p.pret} /><Adaptation active={p.adaptation} />
+      <Comptes comptes={p.comptes} ouvert={p.ouvert} /><LesCategories categories={p.categories} /><Archives /><Recommencer />
       <form action={deconnecter} style={{ textAlign: 'center' }}><p className="soft">Accès de {p.nom}</p><button>Quitter le Fief</button></form>
     </div>
   )
 }
 
-function Coffres({ coffres }: { coffres: Coffre[] }) {
+function Coffres({ coffres, mouvements, ouvert }: { coffres: Coffre[]; mouvements: Mouvement[]; ouvert: boolean }) {
   const { occupe, reponse, lancer } = useAction()
   const vide = { nom: '', objectif: 0 }
-  const [neuf, setNeuf] = useState<typeof vide | null>(null), [ferme, setFerme] = useState<Coffre | null>(null)
+  const [neuf, setNeuf] = useState<typeof vide | null>(null)
   return (
     <section className={'sheet enlumine' + (occupe ? ' occupe' : '')}><Titre titre="La Forge" sous="Les réglages" sujet="forge" /><h2>Les Coffres</h2>
       <div className="list">{coffres.map((c) => <div className="ligne" key={c.id}>
         <label className="large">Nom<Texte valeur={c.nom} change={(n) => lancer(() => enregistrerCoffre(c.id, n, c.objectif))} /></label>
         <label>Objectif en €<Montant valeur={c.objectif} change={(n) => lancer(() => enregistrerCoffre(c.id, c.nom, Math.max(0, n)))} /></label>
-        {coffres.length > 1 && <button onClick={() => setFerme(c)}>Fermer</button>}</div>)}</div>
-      {ferme && <div className="forge"><b>Fermer {ferme.nom}</b><label className="champ" htmlFor="vers">{ferme.solde ? `Ses ${euros(ferme.solde)} et sa part de ${ferme.pourcentage} % vont dans` : `Sa part de ${ferme.pourcentage} % va dans`}</label>
-        <div className="ligne"><select id="vers" className="large">{coffres.filter((c) => c.id !== ferme.id).map((c) => <option key={c.id} value={c.id}>{c.nom}</option>)}</select>
-          <button onClick={() => setFerme(null)}>Annuler</button><button className="go" onClick={() => { const v = Number((document.getElementById('vers') as HTMLSelectElement).value); lancer(() => fermerCoffre(ferme.id, v), () => setFerme(null)) }}>Fermer le coffre</button></div></div>}
+        <button disabled={ouvert || c.solde !== 0 || coffres.length < 2} aria-label={`Supprimer ${c.nom}`} onClick={() => { if (confirm(`Supprimer le coffre ${c.nom} ?`)) lancer(() => supprimerCoffre(c.id)) }}>Supprimer</button>
+        <span className="soft" style={{ flexBasis: '100%' }}>{c.solde !== 0 ? `Contient ${euros(c.solde)} : videz-le par un virement pour pouvoir le supprimer` : ouvert ? 'Vide : vous pourrez le supprimer après le Conseil en cours' : coffres.length < 2 ? 'Il faut garder au moins un coffre' : 'Vide : vous pouvez le supprimer'}</span></div>)}</div>
+      <VirementCoffres coffres={coffres} mouvements={mouvements} />
       {neuf ? <div className="forge"><h3>Un nouveau coffre</h3><div className="ligne">
         <label className="large">Nom<input type="text" maxLength={80} value={neuf.nom} onChange={(e) => setNeuf({ ...neuf, nom: e.target.value })} /></label>
         <label>Objectif en €<Montant valeur={neuf.objectif} change={(n) => setNeuf((x) => x && { ...x, objectif: Math.max(0, n) })} /></label></div>
@@ -63,31 +63,72 @@ function Pret({ pret }: { pret: Serments }) {
   )
 }
 
-const GENRES = { courant: 'compte courant', livret: 'livret', saisi: 'bourse' }
-function Comptes({ comptes }: { comptes: Compte[] }) {
+function Adaptation({ active }: { active: boolean }) {
   const { occupe, reponse, lancer } = useAction()
-  const [nom, setNom] = useState(''), [type, setType] = useState('livret')
   return (
-    <section className={'sheet' + (occupe ? ' occupe' : '')}><h2>Les comptes</h2>
-      <div className="list">{comptes.map((c) => <div className="ligne" key={c.id}><Texte className="large" aria-label={`Nom du compte ${c.nom}`} valeur={c.nom} change={(n) => lancer(() => enregistrerCompte(c.id, n, c.type))} /><span className="soft">{GENRES[c.type]}</span></div>)}</div>
-      <details><summary>Ajouter un compte</summary><div className="ligne"><label className="large">Nom<input type="text" maxLength={80} value={nom} onChange={(e) => setNom(e.target.value)} /></label>
-        <label>Genre<select value={type} onChange={(e) => setType(e.target.value)}><option value="livret">Livret</option><option value="saisi">Bourse</option></select></label>
-        <button disabled={occupe || !nom.trim()} onClick={() => lancer(() => enregistrerCompte(null, nom, type), () => setNom(''))}>Ajouter</button></div></details>
+    <section className={'sheet' + (occupe ? ' occupe' : '')}><div><h2>Le mode d’adaptation</h2><p className="soft">Pour se faire aux nouveaux noms</p></div>
+      <label className="chk"><input type="checkbox" checked={active} disabled={occupe} onChange={(e) => { const oui = e.target.checked; lancer(() => reglerAdaptation(oui)) }} /><span>Afficher la traduction du XXIe siècle pendant l’import<br /><span className="soft">Par exemple : Victuailles{active ? ' (courses)' : ''}</span></span></label>
+      <Message r={reponse} /></section>
+  )
+}
+
+const GENRES = {
+  courant: ['Compte courant, avec relevé OFX', 'Son fichier sera demandé à chaque import.'],
+  livret: ['Livret, sans OFX', 'Son solde suit les virements et reste corrigeable.'],
+  saisi: ['Solde noté à la main, sans OFX', 'Son solde sera demandé à chaque Conseil.'],
+} as const
+const COURTS = { courant: 'Compte courant', livret: 'Livret', saisi: 'Bourse, solde noté à la main' }
+
+function Comptes({ comptes, ouvert }: { comptes: Compte[]; ouvert: boolean }) {
+  const { occupe, reponse, lancer } = useAction()
+  const [neuf, setNeuf] = useState<{ nom: string; type: keyof typeof GENRES } | null>(null)
+  return (
+    <section className={'sheet' + (occupe ? ' occupe' : '')}><div><h2>Les comptes</h2><p className="soft">Avec ou sans relevé OFX</p></div>
+      <div className="list">{comptes.map((c) => <div className="ligne centre" key={c.id}><Texte className="large" aria-label={`Nom du compte ${c.nom}`} valeur={c.nom} change={(n) => lancer(() => enregistrerCompte(c.id, n, c.type))} />
+        <span className={'tag' + (c.type === 'courant' ? ' oui' : '')}>{c.type === 'courant' ? 'Relevé OFX' : 'Sans OFX'}</span>
+        <button disabled={ouvert || c.solde !== 0 || comptes.length < 2} aria-label={`Supprimer ${c.nom}`} onClick={() => { if (confirm(`Supprimer le compte ${c.nom} ? Les anciens bilans ne changent pas.`)) lancer(() => supprimerCompte(c.id)) }}>Supprimer</button>
+        <span className="soft" style={{ flexBasis: '100%' }}>{COURTS[c.type]}. {c.solde !== 0 ? `Contient ${euros(c.solde)} : le solde doit être à zéro pour le supprimer.` : ouvert ? 'Suppression possible après le Conseil en cours.' : ''}</span></div>)}</div>
+      {neuf ? <div className="forge"><h3>Un nouveau compte</h3><label className="champ">Nom<input type="text" maxLength={80} placeholder="Par exemple : Livret jeune" value={neuf.nom} onChange={(e) => setNeuf({ ...neuf, nom: e.target.value })} /></label>
+        <label className="champ">Comment le suivre ?<select value={neuf.type} onChange={(e) => setNeuf({ ...neuf, type: e.target.value as keyof typeof GENRES })}>{Object.entries(GENRES).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}</select></label>
+        <p className="soft">{GENRES[neuf.type][1]} Il commence à 0 €, son argent sera compté au prochain Conseil.</p>
+        <div className="row"><button onClick={() => setNeuf(null)}>Annuler</button><button className="go" disabled={occupe || !neuf.nom.trim()} onClick={() => lancer(() => enregistrerCompte(null, neuf.nom, neuf.type), () => setNeuf(null))}>Ajouter</button></div></div>
+        : <div><button onClick={() => setNeuf({ nom: '', type: 'courant' })}>Ajouter un compte</button></div>}
       <Message r={reponse} /></section>
   )
 }
 
 function LesCategories({ categories }: { categories: Categorie[] }) {
   const { occupe, reponse, lancer } = useAction()
-  const [nom, setNom] = useState('')
+  const [neuve, setNeuve] = useState<{ nom: string; clair: string } | null>(null)
   return (
-    <section className={'sheet' + (occupe ? ' occupe' : '')}><h2>Les catégories</h2>
+    <section className={'sheet' + (occupe ? ' occupe' : '')}><div><h2>Les catégories</h2><p className="soft">Le nom du Fief et sa traduction</p></div>
       <div className="list">{categories.map((c) => <div className="ligne" key={c.id}>
-        <Texte className="large" aria-label={`Nom de la catégorie ${c.nom}`} valeur={c.nom} change={(n) => lancer(() => enregistrerCategorie(c.id, n, c.description))} />
-        {!c.role && <button className="croix" aria-label={`Retirer ${c.nom}`} onClick={() => { if (confirm(`Retirer la catégorie ${c.nom} ? Les anciens bilans ne changent pas.`)) lancer(() => archiverCategorie(c.id)) }}>×</button>}
-        {c.description && <span className="soft" style={{ flexBasis: '100%' }}>{c.description}</span>}</div>)}</div>
-      <div className="ligne"><label className="large">Nouvelle catégorie de dépenses<input type="text" maxLength={80} value={nom} onChange={(e) => setNom(e.target.value)} /></label>
-        <button disabled={occupe || !nom.trim()} onClick={() => lancer(() => enregistrerCategorie(null, nom, ''), () => setNom(''))}>Ajouter</button></div>
+        <label className="large">Nom médiéval<Texte valeur={c.nom} change={(n) => lancer(() => enregistrerCategorie(c.id, n, c.description))} /></label>
+        <label className="large">En clair<Texte valeur={c.description} change={(n) => lancer(() => enregistrerCategorie(c.id, c.nom, n))} /></label>
+        {!c.role && <button className="croix" aria-label={`Supprimer ${c.nom}`} onClick={() => { if (confirm(`Supprimer la catégorie ${c.nom} ? Les bilans scellés ne changent pas. Les opérations du Conseil en cours passent dans Divers.`)) lancer(() => archiverCategorie(c.id)) }}>×</button>}</div>)}</div>
+      {neuve ? <div className="forge"><h3>Une nouvelle catégorie</h3><label className="champ">Nom médiéval<input type="text" maxLength={80} placeholder="Par exemple : Ménagerie" value={neuve.nom} onChange={(e) => setNeuve({ ...neuve, nom: e.target.value })} /></label>
+        <label className="champ">En clair, au XXIe siècle<input type="text" maxLength={80} placeholder="Par exemple : animaux" value={neuve.clair} onChange={(e) => setNeuve({ ...neuve, clair: e.target.value })} /></label>
+        <div className="row"><button onClick={() => setNeuve(null)}>Annuler</button><button className="go" disabled={occupe || !neuve.nom.trim()} onClick={() => lancer(() => enregistrerCategorie(null, neuve.nom, neuve.clair), () => setNeuve(null))}>Ajouter</button></div></div>
+        : <div><button onClick={() => setNeuve({ nom: '', clair: '' })}>Ajouter une catégorie</button></div>}
       <Message r={reponse} /></section>
+  )
+}
+
+function Archives() {
+  return (
+    <section className="sheet"><div><h2>Emporter les archives</h2><p className="soft">Toutes vos données, à tout moment</p></div>
+      <p>Un seul fichier .zip contient des tableaux CSV, lisibles dans Excel, et une copie complète pour tout restaurer. Vos mots de passe n’y sont pas.</p>
+      <div><a className="btn go" href="/archives" download>Exporter toutes les données</a></div></section>
+  )
+}
+
+function Recommencer() {
+  const { occupe, reponse, lancer } = useAction()
+  const [mot, setMot] = useState('')
+  return (
+    <details className="narrow"><summary>Tout effacer et recommencer</summary><div className="forge">
+      <p>Efface les comptes, les coffres, les bilans et les réglages, puis revient au point de départ. Vos deux accès restent. Une copie est gardée dans le dossier « donnees/sauvegardes ».</p>
+      <label className="champ">Écrivez « recommencer » pour confirmer<input type="text" value={mot} onChange={(e) => setMot(e.target.value)} /></label>
+      <div><button disabled={occupe || mot.trim().toLowerCase() !== 'recommencer'} onClick={() => lancer(() => recommencer(mot))}>Tout effacer</button></div><Message r={reponse} /></div></details>
   )
 }

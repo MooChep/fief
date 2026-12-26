@@ -9,7 +9,7 @@ import { Message, Montant, useAction } from './base'
 import { PourcentageChamp } from './conseil'
 import { DemanderNom } from './nom'
 
-const TYPES = { courant: 'Compte courant', livret: 'Livret', saisi: 'Bourse' }
+const TYPES = { courant: 'Compte courant (OFX)', livret: 'Livret (sans OFX)', saisi: 'Bourse (sans OFX)' }
 
 export function AssistantDepart({ initial, jour }: { initial: Depart; jour: string }) {
   const [d, setD] = useState(initial)
@@ -28,7 +28,7 @@ export function AssistantDepart({ initial, jour }: { initial: Depart; jour: stri
       <section className="sheet enlumine">
         <Titre titre="Le point de départ" sous="Vous ne remplissez cette page qu’une seule fois. Ensuite, tout passe par les relevés." sujet="sablier" />
         <label className="ligne"><span className="large">Soldes relevés le</span><input type="date" max={jour} value={d.date} onChange={(e) => setD({ ...d, date: e.target.value })} /></label>
-        <p className="soft">Prenez tous les soldes à la fin de cette même journée. Le premier Conseil comptera les opérations à partir du lendemain.</p>
+        <p className="soft">Notez tous les soldes à la fin de cette même journée. Les périodes commenceront le lendemain, puis se suivront de mois en mois. Vous pourrez rattraper tous les mois déjà passés en une seule fois.</p>
       </section>
 
       <section className="sheet">

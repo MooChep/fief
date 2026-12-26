@@ -3,16 +3,17 @@ import { redirect } from 'next/navigation'
 import { exiger } from './auth'
 import { calculer, projeter, tourActuel, type Resultat } from './calcul'
 import { lire, lireUn, reglage } from './bd'
-import { plusMois } from './outils'
+import { finSuivante, plusMois } from './outils'
 
 export type Compte = { id: number; nom: string; type: 'courant' | 'livret' | 'saisi'; solde: number }
 export type Coffre = { id: number; nom: string; objectif: number; pourcentage: number; solde: number }
-export type Categorie = { id: number; nom: string; description: string; sens: 'depense' | 'revenu'; role: 'serments' | 'bourses' | 'recolte' | null }
+export type Categorie = { id: number; nom: string; description: string; sens: 'depense' | 'revenu'; role: 'serments' | 'bourses' | 'recolte' | 'divers' | null; archive: number }
 export type Operation = {
   id: number; compteId: number; date: string; montant: number; libelle: string
   categorieId: number | null; coffreId: number | null; versCompteId: number | null; verifiee: number
+  retenue: number; manuelle: number
 }
-export type Releve = { compteId: number; lues: number; connues: number; reportees: number; soldeBanque: number | null }
+export type Releve = { compteId: number; lues: number; connues: number; reportees: number; soldeBanque: number | null; du: string | null; au: string | null }
 export type Bilan = { id: number; debut: string; fin: string; etape: number; scelleLe: string | null }
 
 export const installe = () => reglage('depart') !== undefined
@@ -24,11 +25,15 @@ export async function entrer() {
   return u
 }
 
-export const categories = () => lire<Categorie>('SELECT id, nom, description, sens, role FROM categorie WHERE archive = 0 ORDER BY sens, role IS NOT NULL, id')
+/** Avec les catégories supprimées, pour que les anciens bilans restent complets. */
+export const toutesCategories = () => lire<Categorie>('SELECT id, nom, description, sens, role, archive FROM categorie ORDER BY sens, role IS NOT NULL, id')
+export const categories = () => toutesCategories().filter((c) => !c.archive)
 const role = (r: string) => lireUn<{ id: number }>('SELECT id FROM categorie WHERE role = ?', r)!.id
 
 export const dernierScelle = () => lireUn<Bilan>('SELECT id, debut, fin, etape, scelle_le scelleLe FROM bilan WHERE scelle_le IS NOT NULL ORDER BY id DESC LIMIT 1')
-export const bilanOuvert = () => lireUn<Bilan>('SELECT id, debut, fin, etape, scelle_le scelleLe FROM bilan WHERE scelle_le IS NULL')
+/** Un seul bilan est ouvert en temps normal, plusieurs pendant un rattrapage. */
+export const bilansOuverts = () => lire<Bilan>('SELECT id, debut, fin, etape, scelle_le scelleLe FROM bilan WHERE scelle_le IS NULL ORDER BY id')
+export const bilanOuvert = (): Bilan | undefined => bilansOuverts()[0]
 export const dernierJour = () => dernierScelle()?.fin ?? reglage('depart')!
 
 /** Soldes des comptes au dernier bilan scellé. Les comptes archivés à zéro sont masqués. */
@@ -43,7 +48,8 @@ export function coffres(): Coffre[] {
   return lire<Coffre & { archive: number }>(`
     SELECT c.id, c.nom, c.objectif, c.pourcentage, c.archive, c.solde_initial
       + COALESCE((SELECT sum(p.montant) FROM part p JOIN bilan b ON b.id = p.bilan_id WHERE p.coffre_id = c.id AND b.scelle_le IS NOT NULL), 0)
-      + COALESCE((SELECT sum(o.montant) FROM operation o JOIN bilan b ON b.id = o.bilan_id WHERE o.coffre_id = c.id AND b.scelle_le IS NOT NULL), 0) solde
+      + COALESCE((SELECT sum(o.montant) FROM operation o JOIN bilan b ON b.id = o.bilan_id WHERE o.coffre_id = c.id AND b.scelle_le IS NOT NULL), 0)
+      + COALESCE((SELECT sum(m.montant) FROM mouvement m WHERE m.vers_id = c.id), 0) - COALESCE((SELECT sum(m.montant) FROM mouvement m WHERE m.de_id = c.id), 0) solde
     FROM coffre c ORDER BY c.id`).filter((c) => !c.archive || c.solde !== 0).map(({ archive: _, ...c }) => c)
 }
 
@@ -54,28 +60,63 @@ const enChemin = () => lireUn<{ m: number }>(`
 export type Conseil = {
   bilan: Bilan; comptes: (Compte & { saisi: number | null })[]; coffres: Coffre[]; categories: Categorie[]
   operations: Operation[]; releves: Releve[]; calcul: Resultat
+  dernier: boolean; adaptation: boolean
 }
 
-/** Tout ce qu'il faut pour dérouler le bilan en cours. */
-export function conseil(): Conseil | null {
-  const bilan = bilanOuvert()
-  if (!bilan) return null
-  const saisis = new Map(lire<{ id: number; saisi: number | null }>('SELECT compte_id id, saisi FROM solde WHERE bilan_id = ?', bilan.id).map((s) => [s.id, s.saisi]))
-  const parts = new Map(lire<{ id: number; p: number }>('SELECT coffre_id id, pourcentage p FROM part WHERE bilan_id = ?', bilan.id).map((p) => [p.id, p.p]))
-  const lesComptes = comptes().map((c) => ({ ...c, saisi: saisis.get(c.id) ?? null }))
-  const lesCoffres = coffres().map((c) => ({ ...c, pourcentage: parts.get(c.id) ?? 0 }))
-  const cats = categories()
-  const operations = lire<Operation>('SELECT id, compte_id compteId, date, montant, libelle, categorie_id categorieId, coffre_id coffreId, vers_compte_id versCompteId, verifiee FROM operation WHERE bilan_id = ? ORDER BY date, id', bilan.id)
-  return {
-    bilan, comptes: lesComptes, coffres: lesCoffres, categories: cats, operations,
-    releves: lire<Releve>('SELECT compte_id compteId, lues, connues, reportees, solde_banque soldeBanque FROM releve WHERE bilan_id = ?', bilan.id),
-    calcul: calculer({
+/** Le mode d'adaptation affiche la traduction des noms médiévaux pendant l'import. */
+export const adaptation = () => reglage('adaptation') !== 'non'
+
+/** Les bilans ouverts, dans l'ordre. Chacun repart des soldes calculés par le précédent, même s'il n'est pas encore scellé. */
+export function conseils(): Conseil[] {
+  const ouverts = bilansOuverts()
+  if (!ouverts.length) return []
+  const cats = categories(), revenus = lire<{ id: number }>("SELECT id FROM categorie WHERE sens = 'revenu'").map((c) => c.id), traduire = adaptation()
+  let avant = comptes(), coffresAvant = coffres(), chemin = enChemin()
+  return ouverts.map((bilan, i) => {
+    const saisis = new Map(lire<{ id: number; saisi: number | null }>('SELECT compte_id id, saisi FROM solde WHERE bilan_id = ?', bilan.id).map((s) => [s.id, s.saisi]))
+    const parts = new Map(lire<{ id: number; p: number }>('SELECT coffre_id id, pourcentage p FROM part WHERE bilan_id = ?', bilan.id).map((p) => [p.id, p.p]))
+    const lesComptes = avant.map((c) => ({ ...c, saisi: saisis.get(c.id) ?? null }))
+    const lesCoffres = coffresAvant.map((c) => ({ ...c, pourcentage: parts.get(c.id) ?? 0 }))
+    const operations = lire<Operation>("SELECT id, compte_id compteId, date, montant, libelle, categorie_id categorieId, coffre_id coffreId, vers_compte_id versCompteId, verifiee, retenue, (cle LIKE 'main|%' OR cle LIKE 'ecart|%') manuelle FROM operation WHERE bilan_id = ? ORDER BY date, id", bilan.id)
+    const calcul = calculer({
       comptes: lesComptes.map((c) => ({ id: c.id, type: c.type, avant: c.solde, saisi: c.saisi })), operations,
       coffres: lesCoffres.map((c) => ({ id: c.id, avant: c.solde, pourcentage: c.pourcentage })),
-      revenus: lire<{ id: number }>("SELECT id FROM categorie WHERE sens = 'revenu'").map((c) => c.id),
-      bourses: role('bourses'), recolte: role('recolte'), enCheminAvant: enChemin(),
-    }),
-  }
+      revenus, bourses: role('bourses'), recolte: role('recolte'), enCheminAvant: chemin,
+    })
+    avant = avant.map((c) => ({ ...c, solde: calcul.final[c.id] }))
+    coffresAvant = coffresAvant.map((c) => ({ ...c, solde: calcul.coffres[c.id] }))
+    chemin = calcul.enChemin
+    return {
+      bilan, comptes: lesComptes, coffres: lesCoffres, categories: cats, operations, calcul, dernier: i === ouverts.length - 1, adaptation: traduire,
+      releves: lire<Releve>('SELECT compte_id compteId, lues, connues, reportees, solde_banque soldeBanque, du, au FROM releve WHERE bilan_id = ?', bilan.id),
+    }
+  })
+}
+export const conseil = (): Conseil | null => conseils()[0] ?? null
+
+export type Mouvement = { id: number; date: string; de: string; vers: string; montant: number }
+export const mouvements = () => lire<Mouvement>('SELECT m.id, m.date, d.nom de, v.nom vers, m.montant FROM mouvement m JOIN coffre d ON d.id = m.de_id JOIN coffre v ON v.id = m.vers_id ORDER BY m.id DESC LIMIT 20')
+
+export type VieCoffre = { id: number; nom: string; rang: number; debut: string; ferme: string | null; points: { date: string; montant: number }[] }
+
+/** Le montant de chaque coffre dans le temps, de sa création à sa suppression. */
+export function vieCoffres(): VieCoffre[] {
+  const depart = reglage('depart')!
+  const tous = lire<{ id: number; nom: string; initial: number; cree: string | null; ferme: string | null }>('SELECT id, nom, solde_initial initial, cree_le cree, ferme_le ferme FROM coffre ORDER BY id')
+  const faits = lire<{ c: number; date: string; m: number }>(`
+    SELECT p.coffre_id c, b.fin date, p.montant m FROM part p JOIN bilan b ON b.id = p.bilan_id WHERE b.scelle_le IS NOT NULL AND p.montant <> 0
+    UNION ALL SELECT o.coffre_id, b.fin, o.montant FROM operation o JOIN bilan b ON b.id = o.bilan_id WHERE b.scelle_le IS NOT NULL AND o.coffre_id IS NOT NULL
+    UNION ALL SELECT vers_id, date, montant FROM mouvement UNION ALL SELECT de_id, date, -montant FROM mouvement`)
+  const vies = tous.map((c) => {
+    const siens = faits.filter((f) => f.c === c.id)
+    // Un coffre créé pendant un rattrapage peut recevoir de l'argent pour un mois antérieur à sa création.
+    return { ...c, siens, debut: [c.cree ?? depart, ...siens.map((f) => f.date)].sort()[0] }
+  })
+  const dates = [...new Set([depart, dernierJour(), ...vies.flatMap((v) => [v.debut, ...(v.ferme ? [v.ferme] : []), ...v.siens.map((f) => f.date)])])].sort()
+  return vies.map((v, rang) => ({
+    id: v.id, nom: v.nom, rang, debut: v.debut, ferme: v.ferme,
+    points: dates.filter((d) => d >= v.debut && (!v.ferme || d <= v.ferme)).map((date) => ({ date, montant: v.initial + v.siens.filter((f) => f.date <= date).reduce((s, f) => s + f.m, 0) })),
+  }))
 }
 
 export type Preteur = { id: number; nom: string; montant: number; rang: number; du: number; actuel: boolean; debut: string | null; fin: string | null }
@@ -122,7 +163,7 @@ export function budgets(): { dernier: Budget | null; actuel: Budget; suivant: Bu
     return r
   }
   const n = passe.length + 1, jour = dernierJour(), ouvert = conseil()
-  const fin = ouvert?.bilan.fin ?? plusMois(jour, 1), d = passe.at(-1)
+  const depart = reglage('depart')!, fin = ouvert?.bilan.fin ?? finSuivante(depart, jour), d = passe.at(-1)
   const moyennes: Record<number, number> = {}
   const recents = passe.slice(-3)
   for (const b of recents) for (const [c, m] of Object.entries(b.categories)) moyennes[Number(c)] = (moyennes[Number(c)] ?? 0) + m
@@ -130,7 +171,7 @@ export function budgets(): { dernier: Budget | null; actuel: Budget; suivant: Bu
   return {
     dernier: d ? { numero: n - 1, debut: d.debut, fin: d.fin, prevu: prevu(n - 1), reel: d.categories } : null,
     actuel: { numero: n, debut: jour, fin, prevu: prevu(n), reel: ouvert?.calcul.parCategorie ?? null },
-    suivant: { numero: n + 1, debut: fin, fin: plusMois(fin, 1), prevu: prevu(n + 1), reel: null },
+    suivant: { numero: n + 1, debut: fin, fin: finSuivante(depart, fin), prevu: prevu(n + 1), reel: null },
     moyennes,
   }
 }

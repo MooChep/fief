@@ -1,6 +1,6 @@
 // Lecture des relevés OFX (format 1 « SGML » et format 2 « XML »).
 export type OperationOfx = { fitid: string | null; date: string; montant: number; libelle: string }
-export type ReleveOfx = { compte: string; operations: OperationOfx[]; solde: number | null; dateSolde: string | null }
+export type ReleveOfx = { compte: string; operations: OperationOfx[]; du: string | null; au: string | null; solde: number | null; dateSolde: string | null }
 
 export function decoder(octets: Uint8Array): string {
   try {
@@ -48,7 +48,9 @@ export function lireOfx(contenu: string): ReleveOfx[] {
       return { fitid: champ(op, 'FITID'), date: quand, montant: combien, libelle: libelle || 'Sans libellé' }
     })
     const solde = bloc.match(/<LEDGERBAL>[\s\S]*?(?=<\/LEDGERBAL>|<AVAILBAL>|$)/i)?.[0] ?? ''
-    return { compte: champ(bloc, 'ACCTID') ?? '', operations, solde: montant(champ(solde, 'BALAMT')), dateSolde: date(champ(solde, 'DTASOF')) }
+    // Période couverte : celle annoncée par la banque, élargie aux opérations présentes.
+    const jours = operations.map((o) => o.date).concat([date(champ(bloc, 'DTSTART')), date(champ(bloc, 'DTEND'))].filter((d) => d !== null)).sort()
+    return { compte: champ(bloc, 'ACCTID') ?? '', operations, du: jours[0] ?? null, au: jours.at(-1) ?? null, solde: montant(champ(solde, 'BALAMT')), dateSolde: date(champ(solde, 'DTASOF')) }
   })
   if (!releves.length) throw new Error('Aucun compte trouvé dans ce relevé.')
   return releves

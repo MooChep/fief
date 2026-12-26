@@ -7,16 +7,17 @@ import { euros, periode } from '@/lib/outils'
 import { Titre } from './dessins'
 import { Barre, Euros, Message, Montant, useAction } from './base'
 
-export function Intendance({ categories, dernier, actuel, suivant, moyennes, mensualite }: {
+export function Intendance({ categories: toutes, dernier, actuel, suivant, moyennes, mensualite }: {
   categories: Categorie[]; dernier: Budget | null; actuel: Budget; suivant: Budget; moyennes: Record<number, number>; mensualite: number
 }) {
   const [vue, setVue] = useState<'dernier' | 'actuel' | 'suivant'>('actuel')
   const { occupe, reponse, lancer } = useAction()
   const b = vue === 'dernier' && dernier ? dernier : vue === 'suivant' ? suivant : actuel, fige = vue === 'dernier'
+  const categories = toutes.filter((c) => !c.archive || b.reel?.[c.id] || (fige && b.prevu[c.id]))
   const depenses = categories.filter((c) => c.sens === 'depense'), revenus = categories.filter((c) => c.sens === 'revenu')
   const total = (l: Categorie[], m: Record<number, number>) => l.reduce((s, c) => s + (m[c.id] ?? 0), 0)
   const prevuR = total(revenus, b.prevu), prevuD = total(depenses, b.prevu)
-  const reprendre = () => lancer(() => budgeter(b.numero, Object.fromEntries(categories.filter((c) => c.role !== 'serments').map((c) => [c.id, Math.max(0, moyennes[c.id] ?? 0)]))))
+  const reprendre = () => lancer(() => budgeter(b.numero, Object.fromEntries(categories.filter((c) => !c.archive && c.role !== 'serments').map((c) => [c.id, Math.max(0, moyennes[c.id] ?? 0)]))))
 
   const ligne = (c: Categorie) => {
     const prevu = b.prevu[c.id] ?? 0, reel = b.reel?.[c.id] ?? 0, reste = prevu - reel, depense = c.sens === 'depense'

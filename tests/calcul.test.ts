@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { calculer, partager, projeter, verser } from '../src/lib/calcul'
 import { categorieProbable, compteVise, motif, paires } from '../src/lib/classement'
 import { decoder, lireOfx } from '../src/lib/ofx'
-import { centimes, periode, plusMois } from '../src/lib/outils'
+import { centimes, finSuivante, finsPassees, periode, plusMois } from '../src/lib/outils'
 
 const base = {
   comptes: [
@@ -102,5 +102,9 @@ test('montants et dates', () => {
   assert.equal(centimes('12,345'), null)
   assert.equal(centimes(''), null)
   assert.equal(plusMois('2027-01-31', 1), '2027-02-28')
-  assert.equal(periode('2026-12-15', '2027-01-15'), 'du 15 décembre 2026 au 15 janvier 2027')
+  assert.equal(periode('2026-12-09', '2027-01-09'), 'du 10 décembre 2026 au 9 janvier 2027')
+  assert.deepEqual(finsPassees('2026-08-09', '2026-08-09', '2026-12-26'), ['2026-09-09', '2026-10-09', '2026-11-09', '2026-12-09'])
+  assert.deepEqual(finsPassees('2026-08-09', '2026-12-09', '2027-01-09'), [])
+  assert.deepEqual(finsPassees('2026-08-09', '2026-12-09', '2027-01-10'), ['2027-01-09'])
+  assert.equal(finSuivante('2026-08-31', '2027-02-28'), '2027-03-31')
 })

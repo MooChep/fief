@@ -10,10 +10,13 @@ import { aujourdhui } from '@/lib/outils'
 
 export const metadata = { title: 'Le point de départ' }
 
+// Les périodes vont du 10 au 9 : on part des soldes du 9 août 2026 au soir.
+const DEPART = '2026-08-09'
+
 /** Valeurs proposées, complétées par donnees/depart.json s'il existe (fichier privé, jamais dans le code). */
 function proposition(): Depart {
   const base: Depart = {
-    date: aujourdhui(),
+    date: DEPART < aujourdhui() ? DEPART : aujourdhui(),
     comptes: [{ nom: 'Compte courant', type: 'courant', solde: 0 }, { nom: 'Livret A', type: 'livret', solde: 0 }, { nom: 'Revolut', type: 'saisi', solde: 0 }],
     coffres: [{ nom: 'Le Donjon de Secours', objectif: 0, pourcentage: 100 }],
     preteurs: [], mensualite: 0, pretDebut: aujourdhui().slice(0, 7),

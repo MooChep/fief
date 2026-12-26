@@ -2,12 +2,13 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import type { Categorie, Compte, Historique } from '@/lib/etat'
+import type { Categorie, Compte, Historique, VieCoffre } from '@/lib/etat'
 import { dateCourte, euros, nombre, periode } from '@/lib/outils'
 import { Titre } from './dessins'
 import { Barre, Euros } from './base'
+import { VieDesCoffres } from './vie'
 
-export function Chroniques({ passe, categories, comptes, fortune }: { passe: Historique[]; categories: Categorie[]; comptes: Compte[]; fortune: number }) {
+export function Chroniques({ passe, categories, comptes, fortune, vies }: { passe: Historique[]; categories: Categorie[]; comptes: Compte[]; fortune: number; vies: VieCoffre[] }) {
   const [n, setN] = useState(6)
   const vus = passe.slice(-n), butins = vus.map((b) => b.recettes - b.depenses), max = Math.max(1, ...butins.map(Math.abs)), total = butins.reduce((a, b) => a + b, 0)
   const moyennes = categories.filter((c) => c.sens === 'depense').map((c) => ({ ...c, m: Math.round(vus.reduce((s, b) => s + (b.categories[c.id] ?? 0), 0) / (vus.length || 1)) })).filter((c) => c.m > 0).sort((a, b) => b.m - a.m)
@@ -23,6 +24,7 @@ export function Chroniques({ passe, categories, comptes, fortune }: { passe: His
             <div className="lab">{vus.map((b) => <span key={b.id}>{dateCourte(b.fin)}</span>)}</div></div></>
           : <><p>Les Chroniques s’écriront après votre premier Conseil scellé.</p><div><Link className="btn go" href="/conseil">Aller au Conseil</Link></div></>}
       </section>
+      {vies.length > 0 && <section className="sheet"><div><h2>La vie des Coffres</h2><p className="soft">Montant de chaque coffre, de sa création à sa suppression, en euros. Touchez la courbe pour lire une date.</p></div><VieDesCoffres vies={vies} /></section>}
       <div className="two">
         {moyennes.length > 0 && <section className="sheet"><div><h2>Où partent les Tributs</h2><p className="soft">Dépense moyenne par période</p></div>
           <div className="list">{moyennes.map((c) => <div className="budget" key={c.id}><div className="row"><span><b>{c.nom}</b> <span className="soft">{c.description}</span></span><Euros n={c.m} /></div><Barre part={c.m / moyennes[0].m} /></div>)}</div></section>}
