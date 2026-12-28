@@ -65,6 +65,31 @@ export const MIGRATIONS = [
   INSERT INTO categorie (nom, description, sens, role) SELECT 'Divers', 'le reste', 'depense', 'divers'
     WHERE EXISTS (SELECT 1 FROM categorie) AND NOT EXISTS (SELECT 1 FROM categorie WHERE role = 'divers');
   `,
+  // Les soldes de banque déjà lus pouvaient porter sur un autre jour que la fin du bilan : ils ne servent plus de comparaison.
+  `
+  UPDATE releve SET solde_banque = NULL;
+  `,
+  // Relevés PDF : les comptes sont reconnus par leur numéro, chaque choix est retenu, l'achat de la maison est compté à part.
+  `
+  ALTER TABLE compte ADD COLUMN numero TEXT;
+  ALTER TABLE compte ADD COLUMN iban TEXT;
+  ALTER TABLE compte ADD COLUMN titulaire TEXT NOT NULL DEFAULT '';
+  ALTER TABLE compte ADD COLUMN intitule TEXT NOT NULL DEFAULT '';
+  ALTER TABLE compte ADD COLUMN detaille INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE compte ADD COLUMN depart_le TEXT;
+  UPDATE compte SET detaille = 1 WHERE type = 'courant';
+  ALTER TABLE bilan ADD COLUMN en_chemin INTEGER;
+  ALTER TABLE releve ADD COLUMN detail INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE operation ADD COLUMN tiers TEXT NOT NULL DEFAULT '';
+  ALTER TABLE operation ADD COLUMN nature TEXT NOT NULL DEFAULT 'autre';
+  ALTER TABLE operation ADD COLUMN paire_id INTEGER REFERENCES operation(id) ON DELETE SET NULL;
+  CREATE INDEX operation_paire ON operation (paire_id);
+  CREATE TABLE souvenir (
+    id INTEGER PRIMARY KEY, source TEXT NOT NULL UNIQUE, cle TEXT NOT NULL, sens INTEGER NOT NULL, nature TEXT NOT NULL,
+    categorie_id INTEGER REFERENCES categorie(id), coffre_id INTEGER REFERENCES coffre(id), vers_compte_id INTEGER REFERENCES compte(id));
+  INSERT INTO categorie (nom, description, sens, role) SELECT 'Achat du Manoir', 'achat de la maison, compté à part', 'depense', 'maison' WHERE EXISTS (SELECT 1 FROM categorie);
+  INSERT INTO reglage SELECT 'ancien_import', '1' WHERE EXISTS (SELECT 1 FROM reglage WHERE cle = 'depart');
+  `,
 ]
 
 export function ouvrir(fichier: string): Database.Database {

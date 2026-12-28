@@ -1,10 +1,12 @@
 // Règles de calcul du bilan. Aucune lecture en base ici : tout est testable à part.
-export type CompteCalcul = { id: number; type: 'courant' | 'livret' | 'saisi'; avant: number; saisi: number | null }
+/** « detaille » : les relevés de ce compte donnent toutes ses opérations. « saisi » : son nouveau solde, lu dans un relevé ou noté à la main. */
+export type CompteCalcul = { id: number; detaille: boolean; avant: number; saisi: number | null }
 export type OperationCalcul = { compteId: number; montant: number; categorieId: number | null; coffreId: number | null; versCompteId: number | null }
 export type CoffreCalcul = { id: number; avant: number; pourcentage: number }
 
 export type Resultat = {
-  recettes: number; depenses: number; reste: number; pourcentages: number
+  /** Ce qui reste à partager : recettes, moins dépenses, plus ou moins l'achat de la maison compté à part. */
+  recettes: number; depenses: number; maison: number; reste: number; pourcentages: number
   parCategorie: Record<number, number>
   attendu: Record<number, number>; final: Record<number, number>
   parts: Record<number, number>; payeParCoffre: Record<number, number>; coffres: Record<number, number>
@@ -13,16 +15,17 @@ export type Resultat = {
 
 export function calculer(e: {
   comptes: CompteCalcul[]; operations: OperationCalcul[]; coffres: CoffreCalcul[]
-  revenus: number[]; bourses: number; recolte: number; enCheminAvant: number
+  revenus: number[]; maison: number | null; bourses: number; recolte: number; enCheminAvant: number
 }): Resultat {
   const attendu: Record<number, number> = {}, final: Record<number, number> = {}, parCategorie: Record<number, number> = {}, paye: Record<number, number> = {}
-  const type = new Map(e.comptes.map((c) => [c.id, c.type]))
+  const detailles = new Set(e.comptes.filter((c) => c.detaille).map((c) => c.id))
   for (const c of e.comptes) attendu[c.id] = c.avant
   for (const c of e.coffres) paye[c.id] = 0
-  let recettes = 0, depenses = 0, enChemin = e.enCheminAvant
+  let recettes = 0, depenses = 0, maison = 0, enChemin = e.enCheminAvant
 
   const compter = (categorie: number | null, montant: number) => {
-    if (categorie === null ? montant > 0 : e.revenus.includes(categorie)) {
+    if (categorie !== null && categorie === e.maison) maison += montant
+    else if (categorie === null ? montant > 0 : e.revenus.includes(categorie)) {
       recettes += montant
       if (categorie !== null) parCategorie[categorie] = (parCategorie[categorie] ?? 0) + montant
     } else {
@@ -34,27 +37,27 @@ export function calculer(e: {
   for (const o of e.operations) {
     attendu[o.compteId] += o.montant
     if (o.versCompteId !== null) {
-      // Entre deux comptes courants, l'autre relevé contient déjà la contrepartie. Tant qu'elle manque, l'argent est « en chemin ».
-      if (type.get(o.versCompteId) === 'courant') enChemin -= o.montant
+      // Entre deux comptes détaillés, l'autre relevé contient la contrepartie. Tant qu'elle manque, l'argent est « en chemin ».
+      if (detailles.has(o.versCompteId)) enChemin -= o.montant
       else attendu[o.versCompteId] -= o.montant
     } else if (o.coffreId !== null) paye[o.coffreId] += o.montant
     else compter(o.categorieId, o.montant)
   }
 
   for (const c of e.comptes) {
-    final[c.id] = c.type !== 'courant' && c.saisi !== null ? c.saisi : attendu[c.id]
+    final[c.id] = c.saisi ?? attendu[c.id]
     const ecart = final[c.id] - attendu[c.id]
     if (ecart) compter(ecart < 0 ? e.bourses : e.recolte, ecart)
   }
 
-  const reste = recettes - depenses
+  const reste = recettes - depenses + maison
   const pourcentages = e.coffres.reduce((s, c) => s + c.pourcentage, 0)
   const parts = partager(reste, e.coffres)
   const coffres: Record<number, number> = {}
   for (const c of e.coffres) coffres[c.id] = c.avant + paye[c.id] + parts[c.id]
   const somme = (r: Record<number, number>) => Object.values(r).reduce((a, b) => a + b, 0)
   const fortune = somme(final) + enChemin
-  return { recettes, depenses, reste, pourcentages, parCategorie, attendu, final, parts, payeParCoffre: paye, coffres, enChemin, fortune, juste: somme(coffres) === fortune }
+  return { recettes, depenses, maison, reste, pourcentages, parCategorie, attendu, final, parts, payeParCoffre: paye, coffres, enChemin, fortune, juste: somme(coffres) === fortune }
 }
 
 /** Partage un montant selon des pourcentages. Les centimes d'arrondi vont à la plus grande part. */

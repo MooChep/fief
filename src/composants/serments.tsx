@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import type { Preteur, Serments as Donnees } from '@/lib/etat'
+import type { Preteur, PretRecu, Serments as Donnees } from '@/lib/etat'
 import { dateFr, euros, moisFr } from '@/lib/outils'
 import { Titre } from './dessins'
 import { Barre, Euros } from './base'
@@ -14,7 +14,8 @@ function quand(p: Preteur, partage: number) {
   return `Dès ${moisFr(p.debut)}, jusqu’en ${moisFr(p.fin)}`
 }
 
-export function Serments({ s }: { s: Donnees }) {
+export function Serments({ s, achat }: { s: Donnees; achat: PretRecu[] }) {
+  const recus = achat.filter((o) => o.montant > 0), recu = recus.reduce((t, o) => t + o.montant, 0), paye = achat.filter((o) => o.montant < 0)
   const [qui, setQui] = useState(0), [tout, setTout] = useState(false)
   const lignes = s.versements.filter((v) => !qui || v.preteurId === qui), vues = tout ? lignes : lignes.slice(0, 6), partage = s.preteurs.filter((p) => p.actuel).length
   if (!s.preteurs.length) return <div className="wrap"><section className="sheet narrow"><h1>Les Serments</h1><p>Aucun prêt n’est enregistré.</p><div><Link className="btn" href="/forge">Ajouter un prêteur dans La Forge</Link></div></section></div>
@@ -23,6 +24,9 @@ export function Serments({ s }: { s: Donnees }) {
       <section className="sheet enlumine"><Titre titre="Les Serments" sous="Le prêt de la maison, sans intérêts" sujet="serments" />
         <div><p className="soft">Reste à rembourser</p><p className="tot" style={{ fontSize: 'clamp(46px,9vw,68px)' }}><Euros n={s.du} /></p></div><Barre part={1 - s.du / s.total} />
         <div className="row"><span>{euros(s.total - s.du)} remboursés sur {euros(s.total)}</span><span>{!s.du ? 'Tous les serments sont tenus' : s.fin ? `${euros(s.mensualite)} par mois, fin estimée en ${moisFr(s.fin)}` : 'Mensualité à régler dans La Forge'}</span></div></section>
+      {achat.length > 0 && <section className="sheet"><div><h2>Le prêt vu par vos relevés</h2><p className="soft">Les opérations rangées dans « achat de la maison »</p></div>
+        <p className={recu === s.total ? 'bon' : 'warn'}>{recu === s.total ? `Les virements reçus font bien ${euros(recu)}, le montant exact du prêt.` : `Virements reçus : ${euros(recu)}, pour un prêt de ${euros(s.total)}. ${recu < s.total ? 'Il manque' : 'Il y a en trop'} ${euros(Math.abs(s.total - recu))}.`}</p>
+        <details><summary>Voir les {achat.length} opérations</summary><div className="list">{[...recus, ...paye].map((o) => <div className="row" key={o.id}><span><b>{dateFr(o.date, true)}</b><br /><span className="soft">{o.libelle}</span></span><Euros n={o.montant} plus /></div>)}</div></details></section>}
       <div className="two">
         <section className="sheet"><div className="row"><div><h2>À qui nous devons</h2><p className="soft">Dans l’ordre des tours choisi dans La Forge</p></div><Link className="btn" href="/forge#serments">Changer</Link></div>
           <div className="list">{s.preteurs.map((p) => <div className="budget" key={p.id}><div className="row"><b>{p.nom}</b><span>reste <b><Euros n={p.du} /></b></span></div><Barre part={1 - p.du / p.montant} /><p className="soft">{quand(p, partage)}</p></div>)}</div></section>

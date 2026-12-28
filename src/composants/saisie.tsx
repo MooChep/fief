@@ -9,7 +9,7 @@ import { Euros, Message, Montant, useAction } from './base'
 /** « Victuailles (courses) » quand le mode d'adaptation est actif. */
 export const traduit = (c: Conseil, nom: string, clair: string) => (c.adaptation && clair ? `${nom} (${clair})` : nom)
 
-/** Saisie des opérations d'un compte sans fichier, sur toutes les périodes ouvertes. */
+/** Saisie des opérations d'un compte sans fichier, sur tous les mois ouverts. */
 export function SaisieManuelle({ conseils, compte, fermer }: { conseils: Conseil[]; compte: Compte; fermer: () => void }) {
   const { occupe, reponse, lancer } = useAction()
   const c = conseils[0], dernier = conseils[conseils.length - 1], min = plusJours(c.bilan.debut, 1), max = dernier.bilan.fin

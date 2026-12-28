@@ -5,3 +5,4 @@ donnees
 *.tsbuildinfo
 next-env.d.ts
 *.ofx
+*.pdf

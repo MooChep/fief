@@ -6,15 +6,14 @@ import { redirect } from 'next/navigation'
 import { bloque, chiffrer, codeInvitation, exiger, fermerSession, MAX_COMPTES, nombreComptes, ouvrirSession, rater, reussir, verifier } from './auth'
 import { bd, ecrire, lire, lireUn, reglage, regler, sauvegarder } from './bd'
 import { partager, verser } from './calcul'
-import { categorieProbable, compteVise, motif, paires } from './classement'
-import { bilanOuvert, bilansOuverts, categories, coffres, comptes, conseil, conseils, dernierJour, dernierScelle, installe, serments, type Conseil } from './etat'
-import { decoder, lireOfx, type ReleveOfx } from './ofx'
-import { aujourdhui, dateFr, estDate, euros, finsPassees } from './outils'
+import { cleTiers } from './classement'
+import { ancienImport, bilanOuvert, bilansOuverts, categories, coffres, comptes, conseil, conseils, dernierJour, dernierScelle, installe, serments, type Conseil } from './etat'
+import { creerCompte, importer, lireFichiers, ouvrirBilan, relierOperations, resume, retenir } from './importer'
+import { aujourdhui, dateFr, estDate, euros, deMois, moisFr, plusMois } from './outils'
+import { Refus, refuser } from './refus'
+import { suite, type CompteLu, type Nature } from './releves'
 
-export type Reponse = { erreur?: string; info?: string; choix?: { cle: string; nom: string }[] }
-
-class Refus extends Error {}
-const refuser = (message: string): never => { throw new Refus(message) }
+export type Reponse = { erreur?: string; info?: string }
 
 /** Vérifie la session, exécute dans une seule transaction, puis rafraîchit les écrans. */
 async function agir(f: () => Reponse | void): Promise<Reponse> {
@@ -76,10 +75,12 @@ export async function deconnecter() {
 // ── Point de départ ────────────────────────────────────────────────────────
 
 export type Depart = {
-  date: string
+  /** Les comptes trouvés dans les relevés, dont seul le nom se change. */
+  noms: Record<string, string>
+  /** Les comptes sans relevé, comme Revolut ou les espèces. */
   comptes: { nom: string; type: string; solde: number }[]
-  coffres: { nom: string; objectif: number; pourcentage: number }[]
-  preteurs: { nom: string; montant: number; rang: number }[]
+  coffres: { id?: number; nom: string; objectif: number; pourcentage: number }[]
+  preteurs: { id?: number; nom: string; montant: number; rang: number }[]
   mensualite: number; pretDebut: string
 }
 
@@ -92,62 +93,103 @@ const CATEGORIES: [string, string, string, string | null][] = [
   ['Divers', 'le reste', 'depense', 'divers'],
   ['Serments', 'prêt de la maison', 'depense', 'serments'],
   ['Bourses', 'Revolut et espèces', 'depense', 'bourses'],
+  ['Achat du Manoir', 'achat de la maison, compté à part', 'depense', 'maison'],
   ['Récoltes', 'salaires et autres revenus', 'revenu', 'recolte'],
 ]
 
 const rangValable = (r: unknown): number => (Number.isInteger(r) && (r as number) >= 1 && (r as number) <= 99 ? (r as number) : refuser('Le numéro de tour va de 1 à 99.'))
 
-export async function fonder(d: Depart): Promise<Reponse> {
+export type CompteTrouve = { numero: string; nom: string; detail: boolean; solde: number; date: string }
+export type Analyse = { erreurs: string[]; mois: string[]; comptes: CompteTrouve[] }
+
+/** Le premier état connu de chaque compte. Un compte sans détail n'a que le solde de son premier relevé. */
+const ouvertures = (releves: { releve: { comptes: CompteLu[] } }[]) => {
+  const premiers = new Map<string, CompteLu>()
+  for (const { releve } of releves) for (const c of releve.comptes) if (!premiers.has(c.numero)) premiers.set(c.numero, c)
+  return [...premiers.values()].sort((a, b) => Number(b.type === 'courant') - Number(a.type === 'courant'))
+}
+
+/** Lit les relevés sans rien enregistrer, pour préparer le point de départ. */
+export async function analyser(f: FormData): Promise<Analyse> {
+  await exiger()
+  const { releves, erreurs } = await lireFichiers(f), etats = new Map<string, { au: string; solde: number }>()
+  for (const { fichier, releve } of releves) for (const c of releve.comptes) {
+    const avant = etats.get(c.numero)
+    if (avant?.au === c.au) continue
+    const probleme = avant && suite(avant, c)
+    if (probleme) erreurs.push(`${fichier} : ${probleme}`)
+    etats.set(c.numero, { au: c.au, solde: c.nouveau })
+  }
+  return {
+    erreurs, mois: [...new Set(releves.map((r) => r.releve.edite.slice(0, 7) + '-01'))].sort(),
+    comptes: ouvertures(releves).map((c) => ({ numero: c.numero, nom: c.nom, detail: c.detail, solde: c.ancien ?? c.nouveau, date: c.du ?? c.au })),
+  }
+}
+
+export async function fonder(f: FormData): Promise<Reponse> {
+  await exiger()
+  let d: Depart
+  try { d = JSON.parse(String(f.get('depart'))) } catch { return { erreur: 'Une erreur est survenue. Rien n’a été modifié.' } }
+  const lecture = await lireFichiers(f)
+  if (lecture.erreurs.length) return { erreur: lecture.erreurs.join('\n') }
   const r = await agir(() => {
     if (installe()) refuser('Le Fief est déjà fondé.')
-    if (!estDate(d.date) || d.date > aujourdhui()) refuser('La date de départ doit être passée ou celle d’aujourd’hui.')
-    if (!d.comptes.some((c) => c.type === 'courant')) refuser('Ajoutez au moins un compte courant.')
     if (!d.coffres.length) refuser('Ajoutez au moins un coffre.')
     if (d.coffres.reduce((s, c) => s + pourcent(c.pourcentage), 0) !== 100) refuser('Les pourcentages des coffres doivent faire 100 %.')
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(d.pretDebut)) refuser('Le mois du premier versement n’est pas valable.')
+    const lus = ouvertures(lecture.releves), soldeDepart = (c: CompteLu) => c.ancien ?? c.nouveau
+    const depart = lus.filter((c) => c.type === 'courant').map((c) => c.du!).sort()[0]
+    for (const c of lus) creerCompte(c, net(d.noms[c.numero]) || c.nom, soldeDepart(c))
     for (const c of d.comptes) {
-      if (!['courant', 'livret', 'saisi'].includes(c.type)) refuser('Type de compte inconnu.')
-      ecrire('INSERT INTO compte (nom, type, solde_initial) VALUES (?, ?, ?)', nomme(c.nom), c.type, argent(c.solde, c.type === 'courant' ? -1e12 : 0))
+      if (!['livret', 'saisi'].includes(c.type)) refuser('Type de compte inconnu.')
+      ecrire('INSERT INTO compte (nom, type, solde_initial) VALUES (?, ?, ?)', nomme(c.nom), c.type, argent(c.solde))
     }
-    const fortune = d.comptes.reduce((s, c) => s + c.solde, 0)
+    const fortune = lus.reduce((s, c) => s + soldeDepart(c), 0) + d.comptes.reduce((s, c) => s + c.solde, 0)
     if (fortune < 0) refuser('Le total des comptes est négatif : il n’y a rien à répartir.')
+
+    // Les coffres et les prêteurs gardés d'un départ précédent conservent leur identité, donc la mémoire des choix.
+    const garder = (table: 'coffre' | 'preteur', ids: (number | undefined)[]) => {
+      for (const { id } of lire<{ id: number }>(`SELECT id FROM ${table}`)) if (!ids.includes(id)) {
+        if (table === 'coffre') ecrire('DELETE FROM souvenir WHERE coffre_id = ?', id)
+        ecrire(`DELETE FROM ${table} WHERE id = ?`, id)
+      }
+    }
+    garder('coffre', d.coffres.map((c) => c.id))
+    garder('preteur', d.preteurs.map((p) => p.id))
     const parts = partager(fortune, d.coffres.map((c, id) => ({ id, pourcentage: c.pourcentage })))
-    d.coffres.forEach((c, i) => ecrire('INSERT INTO coffre (nom, objectif, solde_initial, pourcentage, cree_le) VALUES (?, ?, ?, ?, ?)', nomme(c.nom), argent(c.objectif), parts[i], c.pourcentage, d.date))
-    for (const p of d.preteurs) ecrire('INSERT INTO preteur (nom, montant, rang) VALUES (?, ?, ?)', nomme(p.nom), argent(p.montant, 1), rangValable(p.rang))
-    for (const c of CATEGORIES) ecrire('INSERT INTO categorie (nom, description, sens, role) VALUES (?, ?, ?, ?)', ...c)
+    d.coffres.forEach((c, i) => ecrire('INSERT INTO coffre (id, nom, objectif, solde_initial, pourcentage, cree_le) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET nom = excluded.nom, objectif = excluded.objectif, solde_initial = excluded.solde_initial, pourcentage = excluded.pourcentage, cree_le = excluded.cree_le',
+      c.id ?? null, nomme(c.nom), argent(c.objectif), parts[i], c.pourcentage, depart))
+    for (const p of d.preteurs) ecrire('INSERT INTO preteur (id, nom, montant, rang) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET nom = excluded.nom, montant = excluded.montant, rang = excluded.rang', p.id ?? null, nomme(p.nom), argent(p.montant, 1), rangValable(p.rang))
+    if (!lireUn('SELECT 1 FROM categorie')) for (const c of CATEGORIES) ecrire('INSERT INTO categorie (nom, description, sens, role) VALUES (?, ?, ?, ?)', ...c)
     regler('mensualite', argent(d.mensualite))
     regler('pret_debut', d.pretDebut)
-    regler('depart', d.date)
+    regler('depart', depart)
+    const { erreurs } = importer(lecture, (g) => bd().transaction(g)())
+    if (erreurs.length) refuser(erreurs.join('\n'))
   })
-  if (!r.erreur) redirect('/')
+  if (!r.erreur) redirect('/conseil')
   return r
 }
 
 // ── Conseil du Trésor ──────────────────────────────────────────────────────
 
-function ouvrirBilan(debut: string, fin: string) {
-  const { lastInsertRowid: id } = ecrire('INSERT INTO bilan (debut, fin) VALUES (?, ?)', debut, fin)
-  for (const c of coffres()) ecrire('INSERT INTO part (bilan_id, coffre_id, pourcentage) VALUES (?, ?, ?)', id, c.id, c.pourcentage)
-}
-
-export async function ouvrirConseil(fin: string): Promise<Reponse> {
+/** Ajoute les relevés PDF au bilan de leur mois, en ouvrant les bilans qui manquent. */
+export async function importerReleves(f: FormData): Promise<Reponse> {
+  await exiger()
+  if (!installe() || ancienImport()) return { erreur: 'Repartez d’abord du point de départ.' }
+  const lecture = await lireFichiers(f)
   return agir(() => {
-    if (bilanOuvert()) return
-    const debut = dernierJour()
-    if (!estDate(fin) || fin > aujourdhui()) refuser('La date du bilan doit être passée ou celle d’aujourd’hui.')
-    if (fin <= debut) refuser(`Le bilan doit se terminer après le ${dateFr(debut, true)}.`)
-    ouvrirBilan(debut, fin)
+    const r = importer(lecture, (g) => bd().transaction(g)())
+    return { info: resume(r) || undefined, erreur: r.erreurs.join('\n') || undefined }
   })
 }
 
-/** Ouvre d'un coup toutes les périodes déjà terminées. */
-export const ouvrirRattrapage = async () => agir(() => {
-  if (bilanOuvert()) return
-  let debut = dernierJour()
-  const fins = finsPassees(reglage('depart')!, debut, aujourdhui())
-  if (fins.length < 2) refuser('Il n’y a pas plusieurs périodes à rattraper.')
-  for (const fin of fins) { ouvrirBilan(debut, fin); debut = fin }
-  regler('etape_rattrapage', 0)
+/** Ouvre le bilan du mois suivant sans relevé, pour tout saisir à la main. */
+export const ouvrirSansReleve = async () => agir(() => {
+  if (ancienImport()) refuser('Repartez d’abord du point de départ.')
+  const debut = bilansOuverts().at(-1)?.fin ?? dernierJour(), fin = plusMois(debut, 1)
+  if (fin > aujourdhui()) refuser(`Le bilan ${deMois(fin)} s’ouvrira le ${dateFr(fin, true)}.`)
+  ouvrirBilan(debut, fin)
 })
 
 export const abandonnerConseil = async () => agir(() => {
@@ -158,7 +200,11 @@ export const abandonnerConseil = async () => agir(() => {
 /** Ce qui empêche de quitter une étape vers la suivante, ou null si tout est en ordre. */
 function manque(c: Conseil, etape: number): string | null {
   const k = c.calcul
-  if (etape === 0 && c.comptes.some((x) => x.type === 'courant' && !c.releves.some((y) => y.compteId === x.id))) return 'Il manque un relevé.'
+  if (etape === 0) for (const x of c.comptes) {
+    const r = c.releves.find((y) => y.compteId === x.id), ecart = r?.detail ? k.final[x.id] - k.attendu[x.id] : 0
+    if (!r && x.type === 'courant') return `Il manque le relevé de ${x.nom} pour ${moisFr(c.bilan.fin)}.`
+    if (ecart) return `${x.nom}, ${moisFr(c.bilan.fin)} : il y a un écart de ${euros(Math.abs(ecart))} avec le relevé.`
+  }
   if (etape === 1 && c.dernier && c.comptes.some((x) => x.type === 'saisi' && x.saisi === null)) return 'Indiquez combien il reste dans chaque bourse.'
   if (etape === 2 && c.operations.some((o) => !o.verifiee)) return 'Il reste des opérations à vérifier.'
   if (etape === 4 && k.pourcentages !== 100) return 'Le partage doit faire 100 %.'
@@ -180,105 +226,27 @@ export const allerEtape = async (etape: number) => agir(() => avancer(etape))
 
 const ETAPES_RATTRAPAGE = [0, 2, 1, 4]
 
-/** Étapes du rattrapage : relevés, catégories, bourses, partage de chaque période, sceaux. */
+/** Étapes du rattrapage : relevés, catégories, bourses, partage de chaque mois, sceaux. */
 export const allerEtapeRattrapage = async (etape: number) => agir(() => {
   const tous = conseils()
   if (tous.length < 2) refuser('Aucun rattrapage n’est en cours.')
   if (!Number.isInteger(etape) || etape < 0 || etape > 4) refuser('Étape inconnue.')
   for (const e of ETAPES_RATTRAPAGE.slice(0, etape)) for (const c of tous) {
-    const m = manque(c, e) ?? (e === 4 && !c.bilan.etape ? 'Validez le partage de cette période.' : null)
-    if (m) refuser(e === 1 || e === 2 ? m : `Période du ${dateFr(c.bilan.fin)} : ${m}`)
+    const m = manque(c, e) ?? (e === 4 && !c.bilan.etape ? 'Validez le partage de ce mois.' : null)
+    if (m) refuser(e < 3 ? m : `${moisFr(c.bilan.fin)} : ${m}`)
   }
   regler('etape_rattrapage', etape)
 })
 
-/** Valide le partage d'une période du rattrapage, et le recopie sur les suivantes si demandé. */
+/** Valide le partage d'un mois du rattrapage, et le recopie sur les suivants si demandé. */
 export const repartirPeriode = async (bilanId: number, parts: Record<number, number>, recopier: boolean) => agir(() => {
   const ouverts = bilansOuverts(), i = ouverts.findIndex((b) => b.id === bilanId)
-  if (i < 0) refuser('Cette période n’est pas ouverte.')
+  if (i < 0) refuser('Ce bilan n’est pas ouvert.')
   for (const b of recopier ? ouverts.slice(i) : [ouverts[i]]) enregistrerParts(b.id, parts)
   const m = manque(conseils()[i], 4)
   if (m) refuser(m)
   ecrire('UPDATE bilan SET etape = 4 WHERE id = ?', bilanId)
 })
-
-export async function importerReleve(f: FormData): Promise<Reponse> {
-  const fichier = f.get('fichier'), compteId = Number(f.get('compte')), choisi = f.get('releve')
-  await exiger()
-  if (!(fichier instanceof File) || !fichier.size) return { erreur: 'Choisissez un fichier.' }
-  if (fichier.size > 5e6) return { erreur: 'Ce fichier est trop gros pour un relevé.' }
-  let releves: ReleveOfx[]
-  try {
-    releves = lireOfx(decoder(new Uint8Array(await fichier.arrayBuffer())))
-  } catch (e) {
-    return { erreur: e instanceof Error ? e.message : 'Fichier illisible.' }
-  }
-  return agir(() => {
-    const ouverts = bilansOuverts(), premier = enCours(), bilan = ouverts[ouverts.length - 1]
-    const compte = lireUn<{ id: number; nom: string; ofx_id: string | null }>("SELECT id, nom, ofx_id FROM compte WHERE id = ? AND type = 'courant'", compteId) ?? refuser('Compte inconnu.')
-    let releve = typeof choisi === 'string' && choisi ? releves[Number(choisi)] : releves.find((r) => compte.ofx_id && r.compte === compte.ofx_id)
-    if (!releve && releves.length === 1) releve = releves[0]
-    if (!releve) return { choix: releves.map((r, i) => ({ cle: String(i), nom: `Compte finissant par ${r.compte.slice(-4) || '?'}, ${r.operations.length} opérations` })) }
-    if (compte.ofx_id && releve.compte !== compte.ofx_id) refuser(`Ce relevé ne vient pas du compte ${compte.nom}.`)
-    const autre = releve.compte && lireUn<{ nom: string }>('SELECT nom FROM compte WHERE ofx_id = ? AND id <> ?', releve.compte, compte.id)
-    if (autre) refuser(`Ce relevé est celui du compte ${autre.nom}.`)
-    if (releve.compte) ecrire('UPDATE compte SET ofx_id = ? WHERE id = ?', releve.compte, compte.id)
-
-    const depart = lireUn<{ valeur: string }>("SELECT valeur FROM reglage WHERE cle = 'depart'")!.valeur
-    const cats = new Map(categories().map((c) => [c.nom, c.id])), recolte = categories().find((c) => c.role === 'recolte')!.id
-    const { mensualite, du } = serments(), sermentsId = categories().find((c) => c.role === 'serments')!.id
-    const lesComptes = comptes()
-    const divers = categories().find((c) => c.role === 'divers')!.id
-    const lues = new Map<number, number>()
-    let connues = 0, reportees = 0, apres = 0
-    const vues = new Map<string, number>()
-    for (const o of releve.operations) {
-      const base = `${o.date}|${o.montant}|${o.libelle}`, n = vues.get(base) ?? 0
-      vues.set(base, n + 1)
-      if (o.date <= depart) continue
-      if (o.date > bilan.fin) { reportees++; apres += o.montant; continue }
-      const cle = `${base}|${n}`
-      const connue = lireUn<{ bilan_id: number }>('SELECT bilan_id FROM operation WHERE compte_id = ? AND (cle = ? OR (fitid = ? AND date = ? AND montant = ?))', compte.id, cle, o.fitid, o.date, o.montant)
-      if (connue) { if (!ouverts.some((b) => b.id === connue.bilan_id)) connues++; continue }
-      // Une opération déjà recopiée à la main est reconnue, pas ajoutée une seconde fois.
-      const recopiee = lireUn<{ id: number }>("SELECT id FROM operation WHERE compte_id = ? AND date = ? AND montant = ? AND cle LIKE 'main|%' ORDER BY id", compte.id, o.date, o.montant)
-      const cible = ouverts.find((b) => o.date <= b.fin) ?? premier
-      lues.set(cible.id, (lues.get(cible.id) ?? 0) + 1)
-      if (recopiee) { ecrire('UPDATE operation SET cle = ?, fitid = ?, libelle = ? WHERE id = ?', cle, o.fitid, o.libelle, recopiee.id); continue }
-
-      let categorie: number | null = null, coffre: number | null = null, vers: number | null = null, verifiee = 0, retenue = 0
-      const regle = lireUn<{ categorie_id: number | null; coffre_id: number | null; vers_compte_id: number | null }>(`
-        SELECT r.* FROM regle r LEFT JOIN categorie c ON c.id = r.categorie_id LEFT JOIN coffre k ON k.id = r.coffre_id LEFT JOIN compte v ON v.id = r.vers_compte_id
-        WHERE r.motif = ? AND COALESCE(c.archive, k.archive, v.archive, 0) = 0 AND COALESCE(r.categorie_id, r.coffre_id, r.vers_compte_id) IS NOT NULL`, cleRegle(o.libelle, o.montant))
-      const vise = compteVise(o.libelle, lesComptes, compte.id), probable = cats.get(categorieProbable(o.libelle, o.montant) ?? '')
-      if (regle && regle.vers_compte_id !== compte.id) { categorie = regle.categorie_id; coffre = regle.coffre_id; vers = regle.vers_compte_id; verifiee = 1; retenue = 1 }
-      else if (vise) { vers = vise; verifiee = 1 }
-      else if (probable) { categorie = probable; verifiee = 1 }
-      else if (du > 0 && mensualite > 0 && o.montant === -mensualite && /VIR/i.test(o.libelle)) categorie = sermentsId
-      else categorie = o.montant > 0 ? recolte : divers
-      ecrire('INSERT INTO operation (bilan_id, compte_id, date, montant, libelle, fitid, cle, categorie_id, coffre_id, vers_compte_id, verifiee, retenue) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', cible.id, compte.id, o.date, o.montant, o.libelle, o.fitid, cle, categorie, coffre, vers, verifiee, retenue)
-    }
-
-    // Virements entre les deux comptes courants, y compris si l'autre relevé vient d'arriver.
-    const seules = lire<{ id: number; compteId: number; date: string; montant: number; libelle: string }>('SELECT id, compte_id compteId, date, montant, libelle FROM operation WHERE bilan_id IN (SELECT id FROM bilan WHERE scelle_le IS NULL) AND vers_compte_id IS NULL AND coffre_id IS NULL')
-    for (const [a, b] of paires(seules))
-      for (const [o, v] of [[a, b], [b, a]]) ecrire('UPDATE operation SET categorie_id = NULL, vers_compte_id = ?, verifiee = 1 WHERE id = ?', v.compteId, o.id)
-
-    // Le relevé compte pour chaque période qu'il touche. Avec un seul bilan ouvert, il compte toujours.
-    const touches = ouverts.filter((b) => ouverts.length === 1 || lues.has(b.id) || (releve.du !== null && releve.au !== null && releve.du <= b.fin && releve.au > b.debut))
-    if (!touches.length) refuser(`Ce relevé ne contient rien entre le ${dateFr(premier.debut, true)} et le ${dateFr(bilan.fin, true)}.`)
-    for (const b of touches) {
-      const dernier = b.id === bilan.id
-      ecrire(`INSERT INTO releve (bilan_id, compte_id, lues, connues, reportees, solde_banque, du, au) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT DO UPDATE SET lues = lues + excluded.lues, connues = excluded.connues, reportees = excluded.reportees, solde_banque = COALESCE(excluded.solde_banque, solde_banque),
-          du = min(COALESCE(du, excluded.du), COALESCE(excluded.du, du)), au = max(COALESCE(au, excluded.au), COALESCE(excluded.au, au))`,
-        b.id, compte.id, lues.get(b.id) ?? 0, dernier ? connues : 0, dernier ? reportees : 0, dernier && releve.solde !== null ? releve.solde - apres : null, releve.du, releve.au)
-    }
-  })
-}
-
-/** Un même marchand peut débiter et rembourser : la règle dépend aussi du sens. */
-const cleRegle = (libelle: string, montant: number) => `${montant > 0 ? '+' : '-'} ${motif(libelle)}`
 
 export const passerReleve = async (compteId: number) => agir(() => {
   if (!lireUn("SELECT 1 FROM compte WHERE id = ? AND type = 'courant'", compteId)) refuser('Compte inconnu.')
@@ -318,49 +286,50 @@ export const saisirSolde = async (compteId: number, montant: number | null) => a
   ecrire('INSERT INTO solde (bilan_id, compte_id, saisi) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET saisi = excluded.saisi', (enCours(), bilansOuverts().at(-1)!.id), compteId, montant === null ? null : argent(montant))
 })
 
-type Ligne = { id: number; libelle: string; montant: number; compte_id: number; categorie_id: number | null; coffre_id: number | null; vers_compte_id: number | null }
+type Ligne = { id: number; date: string; libelle: string; tiers: string; nature: Nature; montant: number; compte_id: number; paire_id: number | null }
 const OUVERTES = 'bilan_id IN (SELECT id FROM bilan WHERE scelle_le IS NULL)'
-const retenir = (o: Ligne) => {
-  // Un achat payé par un coffre est ponctuel : on ne l'apprend pas.
-  if (o.coffre_id === null && motif(o.libelle)) ecrire('INSERT OR REPLACE INTO regle VALUES (?, ?, NULL, ?)', cleRegle(o.libelle, o.montant), o.categorie_id, o.vers_compte_id)
-}
 
 /** Choix pour une ou plusieurs lignes : « cat:3 », « cof:2 » ou « cpt:4 ». Le choix est retenu pour les prochains mois. */
 export const classer = async (ids: number[], choix: string) => agir(() => {
   const [genre, n] = choix.split(':'), cible = Number(n)
   const table = { cat: 'categorie', cof: 'coffre', cpt: 'compte' }[genre] ?? refuser('Choix inconnu.')
   if (!lireUn(`SELECT 1 FROM ${table} WHERE id = ?`, cible)) refuser('Choix inconnu.')
+  const autres = lire<Ligne>(`SELECT * FROM operation WHERE verifiee = 0 AND ${OUVERTES}`)
   const appliquer = (o: Ligne) => {
-    const x = { ...o, categorie_id: genre === 'cat' ? cible : null, coffre_id: genre === 'cof' ? cible : null, vers_compte_id: genre === 'cpt' ? cible : null }
-    ecrire('UPDATE operation SET categorie_id = ?, coffre_id = ?, vers_compte_id = ?, verifiee = 1, retenue = 0 WHERE id = ?', x.categorie_id, x.coffre_id, x.vers_compte_id, o.id)
-    return x
+    // L'autre moitié d'un ancien virement interne redevient une opération à classer.
+    if (o.paire_id !== null) ecrire(`UPDATE operation SET paire_id = NULL, vers_compte_id = NULL, verifiee = 0, categorie_id = (SELECT id FROM categorie WHERE role = CASE WHEN montant > 0 THEN 'recolte' ELSE 'divers' END) WHERE id = ? AND ${OUVERTES}`, o.paire_id)
+    ecrire('UPDATE operation SET categorie_id = ?, coffre_id = ?, vers_compte_id = ?, paire_id = NULL, verifiee = 1, retenue = 0 WHERE id = ?', genre === 'cat' ? cible : null, genre === 'cof' ? cible : null, genre === 'cpt' ? cible : null, o.id)
+    // Vers un compte détaillé, on cherche l'autre moitié du virement.
+    const moitie = genre === 'cpt' && lireUn<{ id: number }>(`SELECT id FROM operation WHERE compte_id = ? AND montant = ? AND paire_id IS NULL AND vers_compte_id IS NULL AND coffre_id IS NULL AND abs(julianday(date) - julianday(?)) <= 10 AND ${OUVERTES} ORDER BY abs(julianday(date) - julianday(?)) LIMIT 1`, cible, -o.montant, o.date, o.date)
+    if (moitie) relierOperations(o.id, o.compte_id, moitie.id, cible, true)
+    retenir(o.id)
   }
   for (const id of ids) {
     const o = lireUn<Ligne>(`SELECT * FROM operation WHERE id = ? AND ${OUVERTES}`, id) ?? refuser('Opération inconnue.')
     if (genre === 'cpt' && cible === o.compte_id) refuser('Choix inconnu.')
-    retenir(appliquer(o))
-    // Les autres opérations du même marchand qui attendent encore reçoivent la même réponse.
-    if (genre !== 'cof' && motif(o.libelle)) for (const autre of lire<Ligne>(`SELECT * FROM operation WHERE verifiee = 0 AND ${OUVERTES}`))
-      if (cleRegle(autre.libelle, autre.montant) === cleRegle(o.libelle, o.montant) && (genre !== 'cpt' || autre.compte_id !== cible)) appliquer(autre)
+    appliquer(o)
+    // Un achat payé par un coffre est ponctuel. Les autres choix valent pour les opérations du même commerçant qui attendent encore.
+    const cle = cleTiers(o.tiers, o.nature)
+    if (genre !== 'cof' && cle) for (const autre of autres)
+      if (!ids.includes(autre.id) && autre.nature === o.nature && Math.sign(autre.montant) === Math.sign(o.montant) && cleTiers(autre.tiers, autre.nature) === cle && (genre !== 'cpt' || autre.compte_id !== cible)) appliquer(autre)
   }
 })
 
 export const toutEstJuste = async () => agir(() => {
   enCours()
-  for (const o of lire<Ligne>(`SELECT * FROM operation WHERE verifiee = 0 AND ${OUVERTES}`)) {
-    retenir(o)
-    ecrire('UPDATE operation SET verifiee = 1 WHERE id = ?', o.id)
+  for (const { id } of lire<{ id: number }>(`SELECT id FROM operation WHERE verifiee = 0 AND ${OUVERTES}`)) {
+    ecrire('UPDATE operation SET verifiee = 1 WHERE id = ?', id)
+    retenir(id)
   }
 })
 
-export const ajusterEcart = async (compteId: number) => agir(() => {
-  const c = conseils().at(-1) ?? refuser('Aucun Conseil n’est ouvert.')
-  const banque = c.releves.find((r) => r.compteId === compteId)?.soldeBanque
-  if (banque === null || banque === undefined) return
-  const ecart = banque - c.calcul.attendu[compteId]
+/** Quand la saisie à la main ne rejoint pas le solde du relevé, ajoute la différence comme opération. */
+export const ajusterEcart = async (bilanId: number, compteId: number) => agir(() => {
+  const c = conseils().find((x) => x.bilan.id === bilanId) ?? refuser('Aucun Conseil n’est ouvert.')
+  const ecart = c.calcul.final[compteId] - c.calcul.attendu[compteId]
   if (!ecart) return
   const categorie = c.categories.find((x) => (ecart > 0 ? x.role === 'recolte' : x.role === 'divers'))!
-  ecrire('INSERT INTO operation (bilan_id, compte_id, date, montant, libelle, cle, categorie_id) VALUES (?, ?, ?, ?, ?, ?, ?)', c.bilan.id, compteId, c.bilan.fin, ecart, 'Écart avec la banque', `ecart|${c.bilan.id}|${Date.now()}`, categorie.id)
+  ecrire('INSERT INTO operation (bilan_id, compte_id, date, montant, libelle, cle, categorie_id) VALUES (?, ?, ?, ?, ?, ?, ?)', c.bilan.id, compteId, c.bilan.fin, ecart, 'Écart avec la banque', `ecart|${randomUUID()}`, categorie.id)
 })
 
 function enregistrerParts(bilanId: number, parts: Record<number, number>) {
@@ -382,7 +351,7 @@ function scellerUn() {
   const { calcul: k, bilan } = c
   for (let i = 0; i < 5; i++) {
     const m = manque(c, i)
-    if (m) refuser(`Bilan du ${dateFr(bilan.fin)} : ${m}`)
+    if (m) refuser(`Bilan ${deMois(bilan.fin)} : ${m}`)
   }
   if (!k.juste) refuser('Les coffres et les comptes ne tombent pas juste.')
 
@@ -400,14 +369,14 @@ function scellerUn() {
     for (const x of v.versements) ecrire('INSERT INTO versement (bilan_id, preteur_id, date, montant) VALUES (?, ?, ?, ?)', bilan.id, x.id, o.date, x.montant)
     preteurs = v.apres
   }
-  ecrire('UPDATE bilan SET scelle_le = ?, recettes = ?, depenses = ?, fortune = ? WHERE id = ?', new Date().toISOString(), k.recettes, k.depenses, k.fortune, bilan.id)
+  ecrire('UPDATE bilan SET scelle_le = ?, recettes = ?, depenses = ?, fortune = ?, en_chemin = ? WHERE id = ?', new Date().toISOString(), k.recettes, k.depenses, k.fortune, k.enChemin, bilan.id)
 }
 
-/** Scelle le Conseil en cours, ou toutes les périodes d'un rattrapage. */
+/** Scelle le Conseil en cours, ou tous les mois d'un rattrapage. */
 export async function sceller(): Promise<Reponse> {
   const r = await agir(() => {
     const ouverts = bilansOuverts()
-    if (ouverts.length > 1 && ouverts.some((b) => !b.etape)) refuser('Validez d’abord le partage de chaque période.')
+    if (ouverts.length > 1 && ouverts.some((b) => !b.etape)) refuser('Validez d’abord le partage de chaque mois.')
     do scellerUn(); while (bilanOuvert())
   })
   if (!r.erreur) try { sauvegarder('-scelle') } catch (e) { console.error('Sauvegarde impossible', e) }
@@ -421,7 +390,7 @@ export const rouvrir = async () => agir(() => {
   ecrire('DELETE FROM total_categorie WHERE bilan_id = ?', b.id)
   ecrire('UPDATE solde SET final = NULL WHERE bilan_id = ?', b.id)
   ecrire('UPDATE part SET montant = NULL WHERE bilan_id = ?', b.id)
-  ecrire('UPDATE bilan SET scelle_le = NULL, recettes = NULL, depenses = NULL, fortune = NULL, etape = 4 WHERE id = ?', b.id)
+  ecrire('UPDATE bilan SET scelle_le = NULL, recettes = NULL, depenses = NULL, fortune = NULL, en_chemin = NULL, etape = 4 WHERE id = ?', b.id)
 })
 
 // ── Budget ─────────────────────────────────────────────────────────────────
@@ -466,7 +435,7 @@ export const supprimerCoffre = async (id: number) => agir(() => {
 
 export const enregistrerCompte = async (id: number | null, nom: string, type: string) => agir(() => {
   if (id !== null) { ecrire('UPDATE compte SET nom = ? WHERE id = ?', nomme(nom), id); return }
-  if (!['courant', 'livret', 'saisi'].includes(type)) refuser('Type de compte inconnu.')
+  if (!['livret', 'saisi'].includes(type)) refuser('Type de compte inconnu.')
   ecrire('INSERT INTO compte (nom, type) VALUES (?, ?)', nomme(nom), type)
   return { info: 'Compte ajouté avec un solde de 0 €. Son argent sera compté au prochain Conseil.' }
 })
@@ -476,24 +445,24 @@ export const supprimerCompte = async (id: number) => agir(() => {
   const tous = comptes(), c = tous.find((x) => x.id === id) ?? refuser('Compte inconnu.')
   if (tous.length < 2) refuser('Il faut garder au moins un compte.')
   if (c.solde !== 0) refuser(`${c.nom} contient ${euros(c.solde)}. Son solde doit être à zéro.`)
-  ecrire('UPDATE compte SET archive = 1, ofx_id = NULL WHERE id = ?', id)
+  ecrire('UPDATE compte SET archive = 1, numero = NULL WHERE id = ?', id)
   return { info: `${c.nom} est supprimé.` }
 })
 
-export const enregistrerCategorie = async (id: number | null, nom: string, description: string) => agir(() => {
+export const enregistrerCategorie = async (id: number | null, nom: string, description: string, sens: 'depense' | 'revenu' = 'depense') => agir(() => {
   if (id !== null) ecrire('UPDATE categorie SET nom = ?, description = ? WHERE id = ?', nomme(nom), net(description), id)
-  else ecrire("INSERT INTO categorie (nom, description, sens) VALUES (?, ?, 'depense')", nomme(nom), net(description))
+  else ecrire('INSERT INTO categorie (nom, description, sens) VALUES (?, ?, ?)', nomme(nom), net(description), sens === 'revenu' ? 'revenu' : 'depense')
 })
 
-/** Les bilans scellés gardent la catégorie. Les opérations du Conseil en cours passent dans Divers, à vérifier. */
+/** Les bilans scellés gardent la catégorie. Les opérations du Conseil en cours passent dans Divers ou Récoltes, à vérifier. */
 export const archiverCategorie = async (id: number) => agir(() => {
   if (!ecrire('UPDATE categorie SET archive = 1 WHERE id = ? AND role IS NULL', id).changes) refuser('Cette catégorie est nécessaire au Fief.')
-  ecrire(`UPDATE operation SET categorie_id = (SELECT id FROM categorie WHERE role = 'divers'), verifiee = 0, retenue = 0 WHERE categorie_id = ? AND ${OUVERTES}`, id)
+  ecrire(`UPDATE operation SET categorie_id = (SELECT d.id FROM categorie c JOIN categorie d ON d.role = CASE c.sens WHEN 'revenu' THEN 'recolte' ELSE 'divers' END WHERE c.id = operation.categorie_id), verifiee = 0, retenue = 0 WHERE categorie_id = ? AND ${OUVERTES}`, id)
 })
 
 export const reglerAdaptation = async (oui: boolean) => agir(() => { regler('adaptation', oui ? 'oui' : 'non') })
 
-/** Efface tout sauf les deux accès, après une copie de sauvegarde. */
+/** Efface les comptes, les relevés et les bilans, après une copie de sauvegarde. Garde les accès, les coffres, les catégories, le prêt et la mémoire des choix. */
 export async function recommencer(mot: string): Promise<Reponse> {
   await exiger()
   if (net(mot).toLowerCase() !== 'recommencer') return { erreur: 'Écrivez le mot « recommencer » pour confirmer.' }
@@ -504,7 +473,13 @@ export async function recommencer(mot: string): Promise<Reponse> {
     return { erreur: 'La copie de sauvegarde a échoué. Rien n’a été effacé.' }
   }
   const r = await agir(() => {
-    for (const t of ['mouvement', 'versement', 'total_categorie', 'part', 'solde', 'operation', 'releve', 'bilan', 'regle', 'budget', 'preteur', 'categorie', 'coffre', 'compte', 'reglage']) ecrire(`DELETE FROM ${t}`)
+    ecrire('DELETE FROM souvenir WHERE vers_compte_id IS NOT NULL OR coffre_id IN (SELECT id FROM coffre WHERE archive = 1)')
+    ecrire('DELETE FROM regle WHERE categorie_id IS NULL')
+    ecrire('UPDATE regle SET coffre_id = NULL, vers_compte_id = NULL')
+    for (const t of ['mouvement', 'versement', 'total_categorie', 'part', 'solde', 'operation', 'releve', 'bilan', 'budget', 'compte']) ecrire(`DELETE FROM ${t}`)
+    ecrire('DELETE FROM coffre WHERE archive = 1')
+    ecrire('UPDATE coffre SET solde_initial = 0')
+    ecrire("DELETE FROM reglage WHERE cle IN ('depart', 'etape_rattrapage', 'ancien_import')")
   })
   if (!r.erreur) redirect('/depart')
   return r

@@ -1,25 +1,36 @@
 'use client'
 
 import { useState } from 'react'
-import { fonder, type Depart } from '@/lib/actions'
-import { euros } from '@/lib/outils'
+import { analyser, fonder, type Analyse, type Depart } from '@/lib/actions'
+import { dateFr, euros, moisFr } from '@/lib/outils'
 import { partager } from '@/lib/calcul'
 import { Titre } from './dessins'
 import { Message, Montant, useAction } from './base'
 import { PourcentageChamp } from './conseil'
 import { DemanderNom } from './nom'
+import { Deposer, formulaire, pluriel } from './releves'
 
-const TYPES = { courant: 'Compte courant (OFX)', livret: 'Livret (sans OFX)', saisi: 'Bourse (sans OFX)' }
+const cleFichier = (f: File) => `${f.name}|${f.size}|${f.lastModified}`
 
-export function AssistantDepart({ initial, jour }: { initial: Depart; jour: string }) {
+export function AssistantDepart({ initial }: { initial: Depart }) {
   const [d, setD] = useState(initial)
   const [cle, setCle] = useState(0)
   const { occupe, reponse, lancer } = useAction()
+  const [fichiers, setFichiers] = useState<File[]>([])
+  const [lu, setLu] = useState<Analyse | null>(null)
+  const lire = (liste: File[]) => lancer(async () => {
+    const a = liste.length ? await analyser(formulaire(liste)) : null
+    setFichiers(liste)
+    setLu(a)
+  })
+  const deposer = (neufs: File[]) => { const connus = new Set(fichiers.map(cleFichier)); lire([...fichiers, ...neufs.filter((f) => !connus.has(cleFichier(f)))]) }
+  const envoyer = () => { const f = formulaire(fichiers); f.set('depart', JSON.stringify(d)); return fonder(f) }
   type Liste = 'comptes' | 'coffres' | 'preteurs'
   const modifier = (l: Liste, i: number, v: object) => setD((x) => ({ ...x, [l]: x[l].map((e, j) => (j === i ? { ...e, ...v } : e)) }))
   const ajouter = (l: Liste, v: object) => setD((x) => ({ ...x, [l]: [...x[l], v] }))
   const retirer = (l: Liste, i: number) => { setD((x) => ({ ...x, [l]: x[l].filter((_, j) => j !== i) })); setCle(cle + 1) }
-  const fortune = d.comptes.reduce((s, c) => s + c.solde, 0), total = d.coffres.reduce((s, c) => s + c.pourcentage, 0)
+  const trouves = lu?.comptes ?? [], pret = trouves.length > 0 && !lu!.erreurs.length
+  const fortune = [...trouves, ...d.comptes].reduce((s, c) => s + c.solde, 0), total = d.coffres.reduce((s, c) => s + c.pourcentage, 0)
   const parts = partager(Math.max(0, fortune), d.coffres.map((c, id) => ({ id, pourcentage: c.pourcentage })))
   const croix = (l: Liste, i: number, nom: string) => <button className="croix" type="button" onClick={() => retirer(l, i)} aria-label={`Retirer ${nom || 'cette ligne'}`}>×</button>
 
@@ -27,23 +38,35 @@ export function AssistantDepart({ initial, jour }: { initial: Depart; jour: stri
     <div className={'two narrow' + (occupe ? ' occupe' : '')} style={{ gridTemplateColumns: 'minmax(0,1fr)' }} key={cle}>
       <section className="sheet enlumine">
         <Titre titre="Le point de départ" sous="Vous ne remplissez cette page qu’une seule fois. Ensuite, tout passe par les relevés." sujet="sablier" />
-        <label className="ligne"><span className="large">Soldes relevés le</span><input type="date" max={jour} value={d.date} onChange={(e) => setD({ ...d, date: e.target.value })} /></label>
-        <p className="soft">Notez tous les soldes à la fin de cette même journée. Les périodes commenceront le lendemain, puis se suivront de mois en mois. Vous pourrez rattraper tous les mois déjà passés en une seule fois.</p>
       </section>
 
       <section className="sheet">
-        <div><h2>1. Vos comptes</h2><p className="soft">Un compte courant se lit avec ses relevés. Une bourse, comme Revolut ou les espèces, se compte à la main à chaque Conseil.</p></div>
+        <div><h2>1. Vos relevés</h2><p className="soft">Déposez d’un coup tous vos relevés PDF, de toutes vos banques et de tous les mois à rattraper. Le Fief part des soldes écrits au début des plus anciens.</p></div>
+        <Deposer titre={fichiers.length ? 'Ajouter des relevés' : 'Déposer vos relevés PDF'} texte="Tous ensemble, dans n’importe quel ordre" ok={pret} occupe={occupe} envoyer={deposer} />
+        {lu && lu.erreurs.length > 0 && <div role="alert">{lu.erreurs.map((e) => <p className="erreur" key={e}>{e}</p>)}</div>}
+        {lu && lu.mois.length > 0 && <p className="bon">{pluriel(lu.mois.length, 'mois trouvé', 'mois trouvés')} : {lu.mois.map((m) => moisFr(m)).join(', ')}.</p>}
+        {fichiers.length > 0 && <details open={!!lu?.erreurs.length || undefined}><summary>{pluriel(fichiers.length, 'fichier déposé', 'fichiers déposés')}</summary><div className="list">{fichiers.map((f) => <div className="ligne" key={cleFichier(f)}><span className="large" style={{ overflowWrap: 'anywhere' }}>{f.name}</span><button className="croix" type="button" disabled={occupe} onClick={() => lire(fichiers.filter((x) => x !== f))} aria-label={`Retirer ${f.name}`}>×</button></div>)}</div></details>}
+      </section>
+
+      <section className="sheet">
+        <div><h2>2. Vos comptes</h2><p className="soft">Ceux des relevés sont déjà remplis, vous pouvez seulement changer leur nom.</p></div>
+        {trouves.length > 0 && <div className="list">{trouves.map((c) => (
+          <div className="ligne" key={c.numero}>
+            <label className="large">Nom<input type="text" maxLength={80} value={d.noms[c.numero] ?? c.nom} onChange={(e) => setD({ ...d, noms: { ...d.noms, [c.numero]: e.target.value } })} /></label>
+            <b>{euros(c.solde)}</b>
+            <span className="soft" style={{ flexBasis: '100%' }}>Solde au {dateFr(c.date, true)}{c.detail ? '' : '. Le relevé ne donne que ce solde, sans les opérations'}</span>
+          </div>))}</div>}
+        <div><h3>Sans relevé</h3><p className="soft">Revolut, les espèces et le reste se comptent à la main à chaque Conseil. Indiquez leur solde {trouves.length ? `vers le ${dateFr(trouves[0].date)}` : 'à la date du premier relevé'}.</p></div>
         <div className="list">{d.comptes.map((c, i) => (
           <div className="ligne" key={i}>
             <label className="large">Nom<input type="text" maxLength={80} value={c.nom} onChange={(e) => modifier('comptes', i, { nom: e.target.value })} /></label>
-            <label className="large">Genre<select value={c.type} onChange={(e) => modifier('comptes', i, { type: e.target.value })}>{Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>Solde en €<Montant valeur={c.solde} change={(n) => modifier('comptes', i, { solde: n })} /></label>{croix('comptes', i, c.nom)}
           </div>))}</div>
-        <div className="row"><button type="button" onClick={() => ajouter('comptes', { nom: '', type: 'livret', solde: 0 })}>Ajouter un compte</button><b>Trésor : {euros(fortune)}</b></div>
+        <div className="row"><button type="button" onClick={() => ajouter('comptes', { nom: '', type: 'saisi', solde: 0 })}>Ajouter un compte sans relevé</button><b>Trésor : {euros(fortune)}</b></div>
       </section>
 
       <section className="sheet">
-        <div><h2>2. Vos coffres</h2><p className="soft">Un coffre par projet. Les pourcentages partagent tout le Trésor actuel, puis le Butin de chaque période.</p></div>
+        <div><h2>3. Vos coffres</h2><p className="soft">Un coffre par projet. Les pourcentages partagent tout le Trésor actuel, puis le Butin de chaque mois.</p></div>
         <div className="list">{d.coffres.map((c, i) => (
           <div className="ligne" key={i}>
             <label className="large">Nom<input type="text" maxLength={80} value={c.nom} onChange={(e) => modifier('coffres', i, { nom: e.target.value })} /></label>
@@ -57,7 +80,7 @@ export function AssistantDepart({ initial, jour }: { initial: Depart; jour: stri
       </section>
 
       <section className="sheet">
-        <div><h2>3. Le prêt de la maison</h2><p className="soft">Laissez vide si vous n’en avez pas. Les personnes qui ont le même tour sont payées en même temps, à parts égales.</p></div>
+        <div><h2>4. Le prêt de la maison</h2><p className="soft">Laissez vide si vous n’en avez pas. Les personnes qui ont le même tour sont payées en même temps, à parts égales.</p></div>
         <div className="list">{d.preteurs.map((p, i) => (
           <div className="ligne" key={i}>
             <label className="large">Nom<input type="text" maxLength={80} value={p.nom} onChange={(e) => modifier('preteurs', i, { nom: e.target.value })} /></label>
@@ -69,7 +92,8 @@ export function AssistantDepart({ initial, jour }: { initial: Depart; jour: stri
           <label>Montant par mois en €<Montant valeur={d.mensualite} change={(n) => setD({ ...d, mensualite: Math.max(0, n) })} /></label>
           <label>Premier versement<input type="month" value={d.pretDebut} onChange={(e) => setD({ ...d, pretDebut: e.target.value })} placeholder="2027-01" /></label></div>}
         <Message r={reponse} />
-        <button className="go" type="button" disabled={occupe} onClick={() => lancer(() => fonder(d))}>Fonder le Fief</button>
+        {!pret && <p className="warn">Déposez d’abord vos relevés, tout en haut de la page.</p>}
+        <button className="go" type="button" disabled={occupe || !pret} onClick={() => lancer(envoyer)}>Fonder le Fief</button>
       </section>
     </div>
   )

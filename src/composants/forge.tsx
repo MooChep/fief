@@ -1,11 +1,12 @@
 'use client'
 
 import { useState } from 'react'
-import { archiverCategorie, deconnecter, reglerAdaptation, recommencer, supprimerCoffre, supprimerCompte, enregistrerCategorie, enregistrerCoffre, enregistrerCompte, enregistrerPreteur, reglerPret, retirerPreteur } from '@/lib/actions'
+import { archiverCategorie, deconnecter, reglerAdaptation, supprimerCoffre, supprimerCompte, enregistrerCategorie, enregistrerCoffre, enregistrerCompte, enregistrerPreteur, reglerPret, retirerPreteur } from '@/lib/actions'
 import type { Categorie, Coffre, Compte, Mouvement, Serments } from '@/lib/etat'
 import { euros } from '@/lib/outils'
 import { Titre } from './dessins'
 import { Message, Montant, Texte, useAction } from './base'
+import { EffacerImports } from './conseil'
 import { DemanderNom } from './nom'
 import { VirementCoffres } from './virement'
 
@@ -73,9 +74,8 @@ function Adaptation({ active }: { active: boolean }) {
 }
 
 const GENRES = {
-  courant: ['Compte courant, avec relevé OFX', 'Son fichier sera demandé à chaque import.'],
-  livret: ['Livret, sans OFX', 'Son solde suit les virements et reste corrigeable.'],
-  saisi: ['Solde noté à la main, sans OFX', 'Son solde sera demandé à chaque Conseil.'],
+  saisi: ['Solde noté à la main', 'Son solde sera demandé à chaque Conseil.'],
+  livret: ['Livret sans relevé', 'Son solde suit les virements et reste corrigeable.'],
 } as const
 const COURTS = { courant: 'Compte courant', livret: 'Livret', saisi: 'Bourse, solde noté à la main' }
 
@@ -83,33 +83,33 @@ function Comptes({ comptes, ouvert }: { comptes: Compte[]; ouvert: boolean }) {
   const { occupe, reponse, lancer } = useAction()
   const [neuf, setNeuf] = useState<{ nom: string; type: keyof typeof GENRES } | null>(null)
   return (
-    <section className={'sheet' + (occupe ? ' occupe' : '')}><div><h2>Les comptes</h2><p className="soft">Avec ou sans relevé OFX</p></div>
+    <section className={'sheet' + (occupe ? ' occupe' : '')}><div><h2>Les comptes</h2><p className="soft">Ceux de vos relevés s’ajoutent tout seuls</p></div>
       <div className="list">{comptes.map((c) => <div className="ligne centre" key={c.id}><Texte className="large" aria-label={`Nom du compte ${c.nom}`} valeur={c.nom} change={(n) => lancer(() => enregistrerCompte(c.id, n, c.type))} />
-        <span className={'tag' + (c.type === 'courant' ? ' oui' : '')}>{c.type === 'courant' ? 'Relevé OFX' : 'Sans OFX'}</span>
+        <span className={'tag' + (c.numero ? ' oui' : '')}>{c.numero ? 'Relevé PDF' : 'Sans relevé'}</span>
         <button disabled={ouvert || c.solde !== 0 || comptes.length < 2} aria-label={`Supprimer ${c.nom}`} onClick={() => { if (confirm(`Supprimer le compte ${c.nom} ? Les anciens bilans ne changent pas.`)) lancer(() => supprimerCompte(c.id)) }}>Supprimer</button>
-        <span className="soft" style={{ flexBasis: '100%' }}>{COURTS[c.type]}. {c.solde !== 0 ? `Contient ${euros(c.solde)} : le solde doit être à zéro pour le supprimer.` : ouvert ? 'Suppression possible après le Conseil en cours.' : ''}</span></div>)}</div>
-      {neuf ? <div className="forge"><h3>Un nouveau compte</h3><label className="champ">Nom<input type="text" maxLength={80} placeholder="Par exemple : Livret jeune" value={neuf.nom} onChange={(e) => setNeuf({ ...neuf, nom: e.target.value })} /></label>
+        <span className="soft" style={{ flexBasis: '100%' }}>{COURTS[c.type]}{c.numero && !c.detaille ? ', solde seul dans le relevé' : ''}. {c.solde !== 0 ? `Contient ${euros(c.solde)} : le solde doit être à zéro pour le supprimer.` : ouvert ? 'Suppression possible après le Conseil en cours.' : ''}</span></div>)}</div>
+      {neuf ? <div className="forge"><h3>Un nouveau compte</h3><label className="champ">Nom<input type="text" maxLength={80} placeholder="Par exemple : Espèces" value={neuf.nom} onChange={(e) => setNeuf({ ...neuf, nom: e.target.value })} /></label>
         <label className="champ">Comment le suivre ?<select value={neuf.type} onChange={(e) => setNeuf({ ...neuf, type: e.target.value as keyof typeof GENRES })}>{Object.entries(GENRES).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}</select></label>
         <p className="soft">{GENRES[neuf.type][1]} Il commence à 0 €, son argent sera compté au prochain Conseil.</p>
         <div className="row"><button onClick={() => setNeuf(null)}>Annuler</button><button className="go" disabled={occupe || !neuf.nom.trim()} onClick={() => lancer(() => enregistrerCompte(null, neuf.nom, neuf.type), () => setNeuf(null))}>Ajouter</button></div></div>
-        : <div><button onClick={() => setNeuf({ nom: '', type: 'courant' })}>Ajouter un compte</button></div>}
+        : <div><button onClick={() => setNeuf({ nom: '', type: 'saisi' })}>Ajouter un compte sans relevé</button></div>}
       <Message r={reponse} /></section>
   )
 }
 
 function LesCategories({ categories }: { categories: Categorie[] }) {
   const { occupe, reponse, lancer } = useAction()
-  const [neuve, setNeuve] = useState<{ nom: string; clair: string } | null>(null)
+  const [neuve, setNeuve] = useState<{ nom: string; clair: string; sens: 'depense' | 'revenu' } | null>(null)
   return (
     <section className={'sheet' + (occupe ? ' occupe' : '')}><div><h2>Les catégories</h2><p className="soft">Le nom du Fief et sa traduction</p></div>
-      <div className="list">{categories.map((c) => <div className="ligne" key={c.id}>
+      {(['depense', 'revenu'] as const).map((sens) => <div className="list" key={sens}><h3>{sens === 'depense' ? 'Tributs (dépenses)' : 'Récoltes (revenus)'}</h3>{categories.filter((c) => c.sens === sens).map((c) => <div className="ligne" key={c.id}>
         <label className="large">Nom médiéval<Texte valeur={c.nom} change={(n) => lancer(() => enregistrerCategorie(c.id, n, c.description))} /></label>
         <label className="large">En clair<Texte valeur={c.description} change={(n) => lancer(() => enregistrerCategorie(c.id, c.nom, n))} /></label>
-        {!c.role && <button className="croix" aria-label={`Supprimer ${c.nom}`} onClick={() => { if (confirm(`Supprimer la catégorie ${c.nom} ? Les bilans scellés ne changent pas. Les opérations du Conseil en cours passent dans Divers.`)) lancer(() => archiverCategorie(c.id)) }}>×</button>}</div>)}</div>
-      {neuve ? <div className="forge"><h3>Une nouvelle catégorie</h3><label className="champ">Nom médiéval<input type="text" maxLength={80} placeholder="Par exemple : Ménagerie" value={neuve.nom} onChange={(e) => setNeuve({ ...neuve, nom: e.target.value })} /></label>
+        {!c.role && <button className="croix" aria-label={`Supprimer ${c.nom}`} onClick={() => { if (confirm(`Supprimer la catégorie ${c.nom} ? Les bilans scellés ne changent pas. Les opérations du Conseil en cours passent dans ${sens === 'depense' ? 'Divers' : 'Récoltes'}.`)) lancer(() => archiverCategorie(c.id)) }}>×</button>}</div>)}</div>)}
+      {neuve ? <div className="forge"><h3>Une nouvelle catégorie</h3><label className="champ">Type<select value={neuve.sens} onChange={(e) => setNeuve({ ...neuve, sens: e.target.value as 'depense' | 'revenu' })}><option value="depense">Tribut (dépense)</option><option value="revenu">Récolte (revenu)</option></select></label><label className="champ">Nom médiéval<input type="text" maxLength={80} placeholder="Par exemple : Ménagerie" value={neuve.nom} onChange={(e) => setNeuve({ ...neuve, nom: e.target.value })} /></label>
         <label className="champ">En clair, au XXIe siècle<input type="text" maxLength={80} placeholder="Par exemple : animaux" value={neuve.clair} onChange={(e) => setNeuve({ ...neuve, clair: e.target.value })} /></label>
-        <div className="row"><button onClick={() => setNeuve(null)}>Annuler</button><button className="go" disabled={occupe || !neuve.nom.trim()} onClick={() => lancer(() => enregistrerCategorie(null, neuve.nom, neuve.clair), () => setNeuve(null))}>Ajouter</button></div></div>
-        : <div><button onClick={() => setNeuve({ nom: '', clair: '' })}>Ajouter une catégorie</button></div>}
+        <div className="row"><button onClick={() => setNeuve(null)}>Annuler</button><button className="go" disabled={occupe || !neuve.nom.trim()} onClick={() => lancer(() => enregistrerCategorie(null, neuve.nom, neuve.clair, neuve.sens), () => setNeuve(null))}>Ajouter</button></div></div>
+        : <div><button onClick={() => setNeuve({ nom: '', clair: '', sens: 'depense' })}>Ajouter une catégorie</button></div>}
       <Message r={reponse} /></section>
   )
 }
@@ -123,12 +123,8 @@ function Archives() {
 }
 
 function Recommencer() {
-  const { occupe, reponse, lancer } = useAction()
-  const [mot, setMot] = useState('')
   return (
-    <details className="narrow"><summary>Tout effacer et recommencer</summary><div className="forge">
-      <p>Efface les comptes, les coffres, les bilans et les réglages, puis revient au point de départ. Vos deux accès restent. Une copie est gardée dans le dossier « donnees/sauvegardes ».</p>
-      <label className="champ">Écrivez « recommencer » pour confirmer<input type="text" value={mot} onChange={(e) => setMot(e.target.value)} /></label>
-      <div><button disabled={occupe || mot.trim().toLowerCase() !== 'recommencer'} onClick={() => lancer(() => recommencer(mot))}>Tout effacer</button></div><Message r={reponse} /></div></details>
+    <details className="narrow"><summary>Recommencer les imports</summary><div className="forge">
+      <p>Efface les comptes, les relevés importés, les bilans et les budgets, puis revient au point de départ. Vos accès, vos coffres, vos catégories, le prêt et la mémoire de vos choix restent.</p><EffacerImports /></div></details>
   )
 }

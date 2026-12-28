@@ -26,6 +26,20 @@ test('une base de la première version garde ses données', () => {
   bd.close()
 })
 
+test('un rattrapage en cours garde ses opérations quand les anciens soldes de banque sont oubliés', () => {
+  const d = dossier(), f = path.join(d, 'fief.sqlite'), vieille = new Database(f)
+  for (const m of MIGRATIONS.slice(0, 2)) vieille.exec(m)
+  vieille.pragma('user_version = 2')
+  vieille.exec(`INSERT INTO compte (nom, type) VALUES ('Banque', 'courant'); INSERT INTO bilan (debut, fin) VALUES ('2026-11-09', '2026-12-09');
+    INSERT INTO releve (bilan_id, compte_id, lues, connues, reportees, solde_banque, du, au) VALUES (1, 1, 1, 0, 0, 13298, '2026-11-10', '2026-12-09');
+    INSERT INTO operation (bilan_id, compte_id, date, montant, libelle, cle) VALUES (1, 1, '2026-12-01', -1250, 'X', 'x');`)
+  vieille.close()
+  const bd = ouvrir(f)
+  assert.deepEqual(bd.prepare('SELECT lues, solde_banque s, au FROM releve').all(), [{ lues: 1, s: null, au: '2026-12-09' }])
+  assert.deepEqual(bd.prepare('SELECT montant FROM operation').all(), [{ montant: -1250 }])
+  bd.close()
+})
+
 test('export : archive lisible, base complète, aucun mot de passe', () => {
   const d = dossier(), bd = ouvrir(path.join(d, 'fief.sqlite'))
   bd.exec(`INSERT INTO utilisateur (nom, email, mot_de_passe) VALUES ('Test', 'secret@exemple.fr', 'EMPREINTE-SECRETE');

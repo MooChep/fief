@@ -4,7 +4,8 @@ import { budgets, toutesCategories, entrer } from '@/lib/etat'
 
 export const metadata = { title: 'L’Intendance' }
 
-export default async function Page() {
+export default async function Page({ searchParams }: { searchParams: Promise<{ mois?: string }> }) {
   await entrer()
-  return <Intendance categories={toutesCategories()} {...budgets()} mensualite={Number(reglage('mensualite') ?? 0)} />
+  const b = budgets(Number((await searchParams).mois))
+  return <Intendance key={b.budget.numero} categories={toutesCategories()} {...b} mensualite={Number(reglage('mensualite') ?? 0)} />
 }

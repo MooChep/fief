@@ -30,7 +30,7 @@ export function useAction() {
 }
 
 export const Message = ({ r }: { r: Reponse }) =>
-  <div role="status">{r.erreur ? <p className="erreur">{r.erreur}</p> : r.info ? <p className="bon">{r.info}</p> : null}</div>
+  <div role="status">{r.info && <p className="bon lignes">{r.info}</p>}{r.erreur && <p className="erreur lignes">{r.erreur}</p>}</div>
 
 /** Champ de montant : prévient quand on quitte le champ, seulement si la valeur a changé. */
 export function Montant({ valeur, change, ...reste }: { valeur: number | null; change: (n: number) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'defaultValue' | 'value'>) {
