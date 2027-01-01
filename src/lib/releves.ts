@@ -87,17 +87,19 @@ function interpreterSumeria(lignes: Ligne[], textes: string[]): Releve {
   lignes.forEach((l, i) => {
     const t = textes[i], debit = l.morceaux.find((x) => x.texte === 'Débit'), credit = l.morceaux.find((x) => x.texte === 'Crédit')
     if (debit && credit) { poser(); separation = (debit.fin + credit.x) / 2; return }
-    const [date, , description, valeur] = l.morceaux
-    if (separation && l.morceaux.length === 5 && /^\d\d\/\d\d$/.test(date.texte) && /\d[.,]\d\d$/.test(valeur.texte)) {
+    // La description est parfois coupée en plusieurs morceaux par de grands espaces.
+    const [date] = l.morceaux, description = l.morceaux.slice(2, -2), valeur = l.morceaux[l.morceaux.length - 2]
+    if (separation && l.morceaux.length >= 5 && /^\d\d\/\d\d$/.test(date.texte) && /\d[.,]\d\d$/.test(valeur.texte)) {
       poser()
       const [jour, mois] = date.texte.split('/'), annee = [debut.date.slice(0, 4), fin.date.slice(0, 4)].find((a) => `${a}-${mois}-${jour}` >= debut.date && `${a}-${mois}-${jour}` <= fin.date) ?? fin.date.slice(0, 4)
-      brouillon = { date: `${annee}-${mois}-${jour}`, montant: Math.abs(montantDe(valeur.texte)) * (valeur.x > separation ? 1 : -1), texte: description.texte, reference: '', page: l.page, y: l.y }
+      brouillon = { date: `${annee}-${mois}-${jour}`, montant: Math.abs(montantDe(valeur.texte)) * (valeur.x > separation ? 1 : -1), texte: serrer(description.map((x) => x.texte).join(' ')), reference: '', page: l.page, y: l.y }
     } else if (brouillon && l.page === brouillon.page && brouillon.y - l.y < 14 && l.morceaux[0].x > 150) {
       brouillon.y = l.y
       const externe = t.match(/^Réf\. externe : ?(.*)$/)
       if (externe) brouillon.reference = externe[1] || 'suite'
       else if (brouillon.reference === 'suite') brouillon.reference = t
-      else if (!brouillon.reference && !/^Réf\./.test(t)) brouillon.texte = serrer(`${brouillon.texte} ${t}`)
+      else if (/^Réf\./.test(t)) brouillon.reference ||= 'aucune'
+      else if (!brouillon.reference) brouillon.texte = serrer(`${brouillon.texte} ${t}`)
     } else poser()
   })
   poser()
